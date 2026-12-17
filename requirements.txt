@@ -4,3 +4,6 @@
 dash>=2.17        # web framework (app.py, icr_page.py)
 pandas>=2.2       # data parsing and analysis (icr_page.py)
 plotly>=5.22      # plotting backend for Dash
+
+# Build tooling (only needed to rebuild the .exe, not to run the app)
+# pyinstaller>=6.0
