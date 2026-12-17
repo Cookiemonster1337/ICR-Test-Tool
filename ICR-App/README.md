@@ -1,0 +1,94 @@
+# ICR/TPR Analysis App (Standalone)
+
+A standalone Dash app for analyzing **interconnect contact resistance (ICR)** and, optionally, **TPR with a needle** from fuel-cell measurement files. It is a self-contained version of the `/icr-plot` page of the main Corrosion-Data-Hub web app — same layout, same functionality — but **without any login or database required**.
+
+## Starting the app
+
+From the repository root:
+
+```powershell
+.venv\Scripts\python.exe ICR-App\app.py
+```
+
+Then open **http://127.0.0.1:8051** in your browser. (The main web app runs on port 8050, so both can run at the same time.)
+
+## Data format
+
+All input files are the measurement exports in the original instrument format:
+
+- Plain-text, **tab-separated**, encoded **cp1252**, with **decimal commas** (e.g. `4,150`).
+- Required columns: `I_act/ mA`, `p_sample_act / bar`, `measuring area / cm2`.
+- For automatic folder import, files must additionally contain `date` and `time` columns (used to match measurements to GDL-correction files).
+- If a file has no `measuring area / cm2` value, the default of **4.15 cm²** is used.
+
+The app computes **GDL-corrected specific contact resistance** (ICR) by subtracting the gas-diffusion-layer baseline measured before and after each measurement. In needle mode it additionally computes **TPR** (two-pressure resistance) from the needle measurement, optionally with **thermal correction**.
+
+## Dashboard overview
+
+### Header
+- App title "ICR/TPR Analysis" and a **Dark mode** toggle (top right, persisted across sessions).
+
+### Analysis Options
+- **TPR (Needle): yes / no** — enables the needle-based TPR analysis and all TPR plots (default: *no*).
+- **Thermal Correction: yes / no** — applies the thermal correction to the TPR values (default: *yes*).
+
+### Import
+Two ways to bring data in, side by side:
+
+**Left — Drag and Drop Import (Manual)**
+1. Type a group name (e.g. `sample_set_01`) and click **Add group**.
+2. Each group card accepts up to three uploads:
+   - **GDL before** — GDL-correction measurement taken *before* the sample measurement
+   - **GDL after** — GDL-correction measurement taken *after*
+   - **Measurements** — one or more ICR measurements
+3. **Clear all** removes all groups and uploads.
+
+**Right — Folder Import (Auto)**
+1. Enter a folder path accessible to the server, containing:
+   ```
+   <folder>/
+     measurements/      *.txt measurement files
+     gdl-correction/    *.txt GDL-correction files
+   ```
+2. Click **Scan folder** — the app reads the timestamp range of every file and automatically pairs each measurement with the GDL file **before** and the GDL file **after** it in time.
+3. Select measurements (or **Select all**), then **Import selected measurements**. Each imported measurement becomes a group with its matched GDL files filled in automatically.
+
+### Average measurements
+Create an averaged series from several existing measurements: enter a name, pick the member measurements, and click **Create average**. Each measurement contributes equally at each pressure; error bars show the standard deviation between measurements.
+
+### Plot Options
+- **Color scheme** and **Legend position**
+- **Bar pressure** — the pressure value extracted for the bar plots
+- **Y-axis** range (auto / manual Y min / Y max)
+- **Measurement area override** [cm²]
+- Line-plot preset and **Line plot (W × H)** size
+- Bar-plot preset, **bar spacing**, bar values/error display, and **Bar plot (W × H)** size
+- **Hide graph titles** (titles are shown as headers above the plots by default)
+
+### Trace Options
+Per-measurement styling cards. Each card shows `filename (GDL correction: before → after) [measurement area: xy cm²]` and lets you set **name, cycles used for ICR/TPR analysis, currents for the analysis, color, line style, line width, opacity, bar pattern**, and drag handles to reorder traces.
+
+### Cycle measurement (optional)
+Select a specific measurement to inspect its individual cycles: **ICR by cycle**, **ICR vs. Pressure by current**, and **TPR by cycle** plots, with cycle and current selection dropdowns.
+
+## Output plots
+
+| Plot | Contents |
+|---|---|
+| **ICR vs. Pressure** | GDL-corrected specific ICR per measurement (line plot with error bars) |
+| **ICR @ X bar** | ICR at the selected bar pressure (bar chart) |
+| **GDL Resistance** | GDL baseline resistance (line plot) |
+| **GDL Resistance @ X bar** | GDL resistance at the selected bar pressure (bar chart) |
+| **TPR vs. Pressure** | Needle TPR vs. pressure (line plot, needle mode only) |
+| **TPR @ X bar** | TPR at the selected bar pressure (bar chart, needle mode only) |
+| **TPR** | Overall TPR comparison (bar chart, needle mode only) |
+
+All graphs are editable in the browser and exportable as SVG via the Plotly modebar.
+
+## Typical workflow
+
+1. Start the app and (optionally) set **TPR (Needle)** and **Thermal Correction**.
+2. Import measurements — drag & drop into a group, or scan a folder.
+3. Optionally create an **average** of repeat measurements.
+4. Adjust trace styles in **Trace Options** if needed.
+5. Click **Update Plot** to (re)generate all plots.

@@ -1,0 +1,6 @@
+# ICR/TPR Analysis App dependencies
+# Install with: .venv\Scripts\pip.exe install -r requirements.txt
+
+dash>=2.17        # web framework (app.py, icr_page.py)
+pandas>=2.2       # data parsing and analysis (icr_page.py)
+plotly>=5.22      # plotting backend for Dash

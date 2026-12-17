@@ -1,0 +1,122 @@
+/* Interface colors only: Plotly graphs retain their own background and styling. */
+body:has(.icr-page.icr-dark) {
+    background: #171b22;
+    color: #e6e9ef;
+}
+
+body:has(.icr-page.icr-dark) .app-sidebar,
+body:has(.icr-page.icr-dark) .app-topbar {
+    background: #202630 !important;
+    color: #e6e9ef !important;
+    border-color: #46505e !important;
+}
+
+body:has(.icr-page.icr-dark) .app-sidebar a,
+body:has(.icr-page.icr-dark) .app-sidebar [class*="Divider"],
+body:has(.icr-page.icr-dark) .app-topbar p {
+    color: #e6e9ef;
+}
+
+.icr-page.icr-dark {
+    background: #171b22 !important;
+    color: #e6e9ef;
+    color-scheme: dark;
+}
+
+.icr-dark .icr-style-panel,
+.icr-dark .icr-group-card,
+.icr-dark .icr-series-card {
+    background: #29313c !important;
+    color: #e6e9ef !important;
+    border-color: #46505e !important;
+}
+
+.icr-dark .icr-series-card div[style*="rgba(0, 0, 0, 0.06)"] {
+    background-color: #394453 !important;
+}
+
+.icr-analysis-panel {
+    box-shadow: 0 1px 3px rgba(23, 43, 77, 0.08);
+}
+
+.icr-plot-header {
+    text-align: center;
+    font-weight: 600;
+    font-size: 18px;
+    color: #1f2933;
+    margin-bottom: 8px;
+}
+
+.icr-dark .icr-plot-header {
+    color: #e6e9ef !important;
+}
+
+.icr-panel-divider {
+    background-color: #c9d8ea;
+}
+
+.icr-dark .icr-panel-divider {
+    background-color: #46505e !important;
+}
+
+.icr-dark .icr-analysis-panel {
+    background: #2a3442 !important;
+    border-color: #46505e !important;
+    border-left-color: #6ba3e8 !important;
+    color: #e6e9ef;
+    box-shadow: none;
+}
+
+.icr-dark .icr-darkmode-toggle label {
+    border-color: #596778 !important;
+    background-color: #303946;
+}
+
+.icr-dark .icr-darkmode-toggle {
+    color: #edf0f5;
+}
+
+.icr-dark .icr-group-card div[style*="color: rgb(68, 68, 68)"],
+.icr-dark .icr-style-panel div[style*="color: rgb(68, 68, 68)"],
+.icr-dark #icr_status_message {
+    color: #cbd2dc !important;
+}
+
+.icr-dark input:not([type="checkbox"]):not([type="radio"]),
+.icr-dark button {
+    background-color: #303946;
+    color: #edf0f5;
+    border: 1px solid #596778;
+    border-radius: 4px;
+}
+
+.icr-dark input::placeholder { color: #b2bcc9; }
+.icr-dark button:hover { background-color: #414e5e; }
+.icr-dark a { color: #9dc8ff; }
+
+/* Dash's dropdowns use react-select; leave Plotly's SVG and modebar untouched. */
+.icr-dark .Select-control,
+.icr-dark .Select-menu-outer,
+.icr-dark .Select-menu,
+.icr-dark .Select-option,
+.icr-dark .Select-multi-value-wrapper,
+.icr-dark .Select-input > input {
+    background-color: #303946 !important;
+    color: #edf0f5 !important;
+    border-color: #596778;
+}
+
+.icr-dark .Select-value-label,
+.icr-dark .Select-placeholder,
+.icr-dark .Select--single > .Select-control .Select-value .Select-value-label {
+    color: #edf0f5 !important;
+}
+
+.icr-dark .Select--multi .Select-value {
+    background-color: #46566b;
+    border-color: #6b819a;
+    color: #edf0f5;
+}
+
+.icr-dark .Select-option.is-focused { background-color: #46566b !important; }
+.icr-dark .Select-option.is-selected { background-color: #53677f !important; }

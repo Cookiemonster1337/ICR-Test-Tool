@@ -1,0 +1,2883 @@
+"""
+ICR Plotter (in-memory uploads)
+
+- Grouped uploads like Plotting/EDX.py
+- Each group accepts:
+  - GDL before (baseline)
+  - GDL after (baseline)
+  - Measurements (multiple)
+- Computes GDL-corrected contact resistance (no needle correction)
+- Line plot with editable styles per measurement
+
+Dash pages integration for the web app.
+"""
+
+import base64
+import io
+import re
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import dash
+from dash import dcc, html, Input, Output, State, ALL, no_update, ctx, callback
+import pandas as pd
+import plotly.graph_objs as go
+
+# Standalone version of the ICR/TPR analysis page:
+# no login required, backend constants inlined below.
+
+
+def is_authenticated():
+    """Standalone app: always authenticated (no login required)."""
+    return True
+
+
+DASH_OPTIONS = [
+    {"label": "solid", "value": "solid"},
+    {"label": "dash", "value": "dash"},
+    {"label": "dot", "value": "dot"},
+    {"label": "dashdot", "value": "dashdot"},
+    {"label": "longdash", "value": "longdash"},
+    {"label": "longdashdot", "value": "longdashdot"},
+]
+
+GROUP_COLORS = [
+    "whitesmoke", "lightcyan", "linen", "lavender", "mistyrose",
+    "honeydew", "thistle", "seashell", "aliceblue", "palegoldenrod",
+    "beige", "palegreen", "wheat", "plum", "lightblue",
+    "bisque", "gainsboro", "mintcream", "lemonchiffon", "lightgoldenrodyellow"
+]
+
+BAR_PATTERN_OPTIONS = [
+    {"label": "none", "value": ""},
+    {"label": "diagonal /", "value": "/"},
+    {"label": "diagonal \\", "value": "\\"},
+    {"label": "cross x", "value": "x"},
+    {"label": "cross +", "value": "+"},
+    {"label": "horizontal -", "value": "-"},
+    {"label": "vertical |", "value": "|"},
+    {"label": "dots .", "value": "."},
+]
+
+
+REQUIRED_COLUMNS = {
+    "I_act/ mA",
+    "p_sample_act / bar",
+    "measuring area / cm2",
+}
+DEFAULT_MEASUREMENT_AREA_CM2 = 4.15
+OPACITY_OPTIONS = [
+    {"label": f"{percent}%", "value": percent / 100}
+    for percent in (100, 75, 50, 25)
+]
+
+
+def nearest_opacity(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return min((option["value"] for option in OPACITY_OPTIONS), key=lambda option: abs(option - value))
+
+
+def get_voltage_columns(thermo_correction: bool, use_needle: bool = False):
+    total_col = "U_total_th / mV" if thermo_correction else "U_total raw/ mV"
+    needle_col = None
+    if use_needle:
+        needle_col = "U_needle_th / mV" if thermo_correction else "U_needle raw/ mV"
+    return total_col, needle_col
+
+
+def assign_measurement_cycles(pressures: pd.Series) -> pd.Series:
+    """Assign sweep numbers while preserving the order in the measurement file."""
+    cycles = []
+    cycle_number = 1
+    seen_pressures = set()
+    previous_pressure = None
+
+    for pressure in pressures.tolist():
+        if previous_pressure is None:
+            seen_pressures.add(pressure)
+        elif pressure != previous_pressure:
+            if pressure in seen_pressures:
+                cycle_number += 1
+                seen_pressures = set()
+            seen_pressures.add(pressure)
+        cycles.append(cycle_number)
+        previous_pressure = pressure
+
+    return pd.Series(cycles, index=pressures.index, dtype="int64")
+
+
+def decode_dcc_upload(contents: str) -> bytes:
+    _, b64 = contents.split(",", 1)
+    return base64.b64decode(b64)
+
+
+def sanitize_token(s: str) -> str:
+    s = ("" if s is None else str(s)).strip()
+    s = re.sub(r"\s+", "_", s)
+    s = re.sub(r"[^A-Za-z0-9_\-]+", "", s)
+    return s[:96]
+
+
+def sanitize_group_name(name: str) -> str:
+    return sanitize_token(name)[:64]
+
+
+def unique_filename(existing: dict, filename: str) -> str:
+    if filename not in existing:
+        return filename
+    stem, dot, suffix = filename.partition(".")
+    k = 1
+    while True:
+        candidate = f"{stem}_{k}.{suffix}" if dot else f"{filename}_{k}"
+        if candidate not in existing:
+            return candidate
+        k += 1
+
+
+def series_key(group: str, filename: str) -> str:
+    return f"{group}||{filename}"
+
+
+def unique_preserve_order(seq):
+    seen = set()
+    out = []
+    for item in seq:
+        if item not in seen:
+            out.append(item)
+            seen.add(item)
+    return out
+
+
+COLOR_NAME_MAP = {
+    "#1f77b4": "blue",
+    "#ff7f0e": "orange",
+    "#2ca02c": "green",
+    "#d62728": "red",
+    "#9467bd": "purple",
+    "#8c564b": "brown",
+    "#e377c2": "pink",
+    "#7f7f7f": "gray",
+    "#bcbd22": "olive",
+    "#17becf": "cyan",
+}
+
+PLOTLY_BOLD_COLORS = [
+    ("Bold purple", "rgb(127, 60, 141)"),
+    ("Bold green", "rgb(17, 165, 121)"),
+    ("Bold blue", "rgb(57, 105, 172)"),
+    ("Bold yellow", "rgb(242, 183, 1)"),
+    ("Bold pink", "rgb(231, 63, 116)"),
+    ("Bold lime", "rgb(128, 186, 90)"),
+    ("Bold orange", "rgb(230, 131, 16)"),
+    ("Bold teal", "rgb(0, 134, 149)"),
+    ("Bold magenta", "rgb(207, 28, 144)"),
+    ("Bold salmon", "rgb(249, 123, 114)"),
+    ("Bold gray", "rgb(165, 170, 153)"),
+]
+
+
+def build_color_options(colors) -> List[dict]:
+    options = []
+    used_labels = set()
+    for color in unique_preserve_order(colors):
+        if not color:
+            continue
+        normalized = str(color).lower()
+        label = COLOR_NAME_MAP.get(normalized, str(color).replace("_", " ").title())
+        if label in used_labels:
+            label = f"{label} ({color})"
+        used_labels.add(label)
+        options.append({"label": label, "value": color})
+    return options
+
+
+COLOR_SCHEMES = {
+    "default": build_color_options([
+        "black", "blue", "green", "magenta", "cyan",
+        "grey", "purple", "orange", "red", "brown",
+    ]),
+    "plotly_bold": [{"label": label, "value": value} for label, value in PLOTLY_BOLD_COLORS],
+}
+COLOR_OPTIONS = COLOR_SCHEMES["default"]
+
+
+def bar_label_color(color: str) -> str:
+    """Choose black or white bar text based on the bar fill luminance."""
+    named = {
+        "black": (0, 0, 0), "navy": (0, 0, 128), "darkgreen": (0, 100, 0),
+        "darkred": (139, 0, 0), "purple": (128, 0, 128), "brown": (165, 42, 42),
+        "blue": (0, 0, 255), "red": (255, 0, 0), "green": (0, 128, 0),
+        "orange": (255, 165, 0), "yellow": (255, 255, 0), "white": (255, 255, 255),
+    }
+    value = str(color or "black").lower().strip()
+    rgb = named.get(value)
+    if value.startswith("rgb"):
+        numbers = re.findall(r"\d+", value)
+        if len(numbers) >= 3:
+            rgb = tuple(int(n) for n in numbers[:3])
+    elif value.startswith("#") and len(value) == 7:
+        rgb = tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+    if rgb is None:
+        return "white" if value in {"rebeccapurple", "indigo", "maroon", "teal"} else "black"
+    luminance = (0.299 * rgb[0]) + (0.587 * rgb[1]) + (0.114 * rgb[2])
+    return "white" if luminance < 145 else "black"
+
+
+def swatch(color: str) -> html.Div:
+    return html.Div(
+        style={
+            "width": "16px",
+            "height": "16px",
+            "border": "1px solid #333",
+            "backgroundColor": color or "transparent",
+            "display": "inline-block",
+            "verticalAlign": "middle",
+            "borderRadius": "2px",
+        }
+    )
+
+
+def read_tabular_bytes(raw: bytes) -> pd.DataFrame:
+    return pd.read_csv(
+        io.BytesIO(raw),
+        encoding="cp1252",
+        sep="\t",
+        decimal=",",
+    )
+
+
+def scan_measurement_folder(folder):
+    """Match each measurement to GDL files bracketing its recorded time range."""
+    root = Path(folder).expanduser().resolve(strict=True)
+    measurements_dir = root / "measurements"
+    corrections_dir = root / "gdl-correction"
+    if not measurements_dir.is_dir() or not corrections_dir.is_dir():
+        raise ValueError("The folder must contain 'measurements' and 'gdl-correction' subfolders.")
+
+    def time_range(path):
+        frame = read_tabular_bytes(path.read_bytes())
+        if not {"date", "time"}.issubset(frame.columns) or not REQUIRED_COLUMNS.issubset(frame.columns):
+            raise ValueError("missing required columns")
+        times = pd.to_datetime(frame["date"].astype(str) + " " + frame["time"].astype(str), dayfirst=True, errors="coerce")
+        if times.isna().all():
+            raise ValueError("no valid measurement timestamps")
+        return times.min(), times.max()
+
+    corrections = []
+    warnings = []
+    for path in sorted(corrections_dir.glob("*.txt")):
+        try:
+            start, end = time_range(path)
+            corrections.append((start, end, path))
+        except (OSError, ValueError, UnicodeError, pd.errors.ParserError) as exc:
+            warnings.append(f"Skipped GDL file {path.name}: {exc}")
+    matches = {}
+    for path in sorted(measurements_dir.glob("*.txt")):
+        try:
+            start, end = time_range(path)
+            before = [item for item in corrections if item[1] < start]
+            after = [item for item in corrections if item[0] > end]
+            if not before or not after:
+                warnings.append(f"{path.name}: no GDL file strictly before and after the measurement.")
+                continue
+            previous = max(before, key=lambda item: item[1])
+            following = min(after, key=lambda item: item[0])
+            matches[path.name] = {"measurement": path, "before": previous[2], "after": following[2]}
+        except (OSError, ValueError, UnicodeError, pd.errors.ParserError) as exc:
+            warnings.append(f"Skipped measurement {path.name}: {exc}")
+    return matches, warnings
+
+
+def compute_gdl_avg(
+    df_gdl1: pd.DataFrame,
+    df_gdl2: pd.DataFrame,
+    use_needle: bool,
+    thermo_correction: bool = True,
+) -> pd.DataFrame:
+    total_col, _ = get_voltage_columns(thermo_correction)
+    for df in (df_gdl1, df_gdl2):
+        missing = (REQUIRED_COLUMNS | {total_col}) - set(df.columns)
+        if missing:
+            raise ValueError(f"GDL file missing columns: {', '.join(sorted(missing))}")
+
+        df["R_ges"] = df[total_col] / df["I_act/ mA"]
+        df["p_rounded"] = df["p_sample_act / bar"].round()
+        if not use_needle:
+            df["i_rounded"] = df["I_act/ mA"].round()
+
+    df_gdl = pd.concat([df_gdl1, df_gdl2], ignore_index=True)
+    if use_needle:
+        df_gdl_avg = df_gdl.groupby(["p_rounded"], as_index=False)["R_ges"].mean()
+    else:
+        df_gdl_avg = df_gdl.groupby(["p_rounded", "i_rounded"], as_index=False)["R_ges"].mean()
+    return df_gdl_avg.rename(columns={"R_ges": "R_ges_avg"})
+
+
+def compute_measurement_summary(
+    df_data: pd.DataFrame,
+    gdl_avg: pd.DataFrame,
+    use_needle: bool,
+    measurement_area: float = DEFAULT_MEASUREMENT_AREA_CM2,
+    thermo_correction: bool = True,
+    selected_cycles=None,
+    selected_currents=None,
+) -> pd.DataFrame:
+    total_col, needle_col = get_voltage_columns(thermo_correction, use_needle)
+    required_columns = REQUIRED_COLUMNS | {total_col}
+    if needle_col:
+        required_columns.add(needle_col)
+    missing = required_columns - set(df_data.columns)
+    if missing:
+        raise ValueError(f"Measurement file missing columns: {', '.join(sorted(missing))}")
+
+    df_data = df_data.copy()
+    df_data["p_rounded"] = df_data["p_sample_act / bar"].round()
+    df_data["cycle"] = assign_measurement_cycles(df_data["p_rounded"])
+    df_data["current_rounded_mA"] = df_data["I_act/ mA"].round(-3)
+    available_cycles = sorted(df_data["cycle"].dropna().astype(int).unique().tolist())
+    available_currents = sorted(df_data["current_rounded_mA"].dropna().astype(int).unique().tolist())
+    if selected_cycles is not None:
+        df_data = df_data[df_data["cycle"].isin(selected_cycles)]
+    if selected_currents is not None:
+        df_data = df_data[df_data["current_rounded_mA"].isin(selected_currents)]
+    if use_needle:
+        df_data = df_data.merge(gdl_avg, on=["p_rounded"], how="left")
+        df_data["U_diff"] = df_data[total_col] - df_data[needle_col]
+        df_data["Rges"] = (df_data["U_diff"] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
+    else:
+        df_data["i_rounded"] = df_data["I_act/ mA"].round()
+        df_data = df_data.merge(gdl_avg, on=["p_rounded", "i_rounded"], how="left")
+        df_data["Rges"] = (df_data[total_col] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
+    df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * df_data["measuring area / cm2"] * 1000
+    df_data["current_rounded_mA"] = df_data["I_act/ mA"].round(-3)
+    if use_needle:
+        df_data["R_needle [mOhm*cm2]"] = (
+            df_data[needle_col] / df_data["I_act/ mA"] * measurement_area * 1000
+        )
+
+    aggregations = {
+        "mean": ("R_contact [mOhm*cm2]", "mean"),
+        "std": ("R_contact [mOhm*cm2]", "std"),
+    }
+    if use_needle:
+        aggregations.update({
+            "needle_mean": ("R_needle [mOhm*cm2]", "mean"),
+            "needle_std": ("R_needle [mOhm*cm2]", "std"),
+        })
+    df_grouped = df_data.groupby("p_rounded").agg(**aggregations).reset_index()
+    df_grouped.attrs["available_cycles"] = available_cycles
+    df_grouped.attrs["available_currents"] = available_currents
+    cycle_aggregations = {
+        "icr_mean": ("R_contact [mOhm*cm2]", "mean"),
+    }
+    if use_needle:
+        cycle_aggregations["tpr_mean"] = ("R_needle [mOhm*cm2]", "mean")
+    df_grouped.attrs["cycle_summary"] = (
+        df_data.groupby(["cycle", "p_rounded"])
+        .agg(**cycle_aggregations)
+        .reset_index()
+    )
+    current_density_aggregations = {
+        "icr_mean": ("R_contact [mOhm*cm2]", "mean"),
+    }
+    if use_needle:
+        current_density_aggregations["tpr_mean"] = ("R_needle [mOhm*cm2]", "mean")
+    df_grouped.attrs["current_density_summary"] = (
+        df_data.groupby(["cycle", "current_rounded_mA", "p_rounded"])
+        .agg(**current_density_aggregations)
+        .reset_index()
+    )
+    if use_needle:
+        df_grouped["needle_overall_mean"] = df_data["R_needle [mOhm*cm2]"].mean()
+        df_grouped["needle_overall_std"] = df_data["R_needle [mOhm*cm2]"].std()
+    return df_grouped
+
+
+def compute_gdl_plot_summary(df: pd.DataFrame) -> pd.DataFrame:
+    """Return the measured GDL resistance in mOhm, grouped by pressure."""
+    df = df.copy()
+    df["p_rounded"] = df["p_sample_act / bar"].round()
+    df["R_gdl [mOhm]"] = df["U_total raw/ mV"] / df["I_act/ mA"] * 1000
+    return (
+        df.groupby("p_rounded")
+        .agg(mean=("R_gdl [mOhm]", "mean"), std=("R_gdl [mOhm]", "std"))
+        .reset_index()
+    )
+
+
+def normalize_upload_list(contents, filenames) -> List[Tuple[str, str]]:
+    if contents is None:
+        return []
+    if isinstance(contents, list):
+        return list(zip(contents, filenames or []))
+    return [(contents, filenames)]
+
+
+def build_group_cards(groups: List[str], uploads_store: Dict):
+    uploads_store = uploads_store or {}
+    groups_sorted = sorted(groups or [])
+
+    group_color_map = {g: GROUP_COLORS[i % len(GROUP_COLORS)] for i, g in enumerate(groups_sorted)}
+    cards = []
+
+    for group in groups_sorted:
+        group_data = uploads_store.get(group, {}) or {}
+        gdl_before = group_data.get("gdl_before") or {}
+        gdl_after = group_data.get("gdl_after") or {}
+        measurements = group_data.get("measurements", {}) or {}
+        measurement_names = sorted(measurements.keys())
+
+        background = group_color_map[group]
+        rows = []
+        for name in measurement_names:
+            rows.append(
+                html.Div(
+                    [
+                        dcc.Checklist(
+                            id={"type": "icr_file_selector", "group": group, "file": name},
+                            options=[{"label": name, "value": name}],
+                            value=[name],
+                            inputStyle={"marginRight": "6px", "marginLeft": "6px"},
+                            style={"display": "inline-block"},
+                            persistence=True,
+                            persistence_type="memory",
+                        ),
+                    ],
+                    style={"display": "flex", "alignItems": "center", "marginBottom": "4px"},
+                )
+            )
+
+        cards.append(
+            html.Div(
+                [
+                    html.H5(group, style={"marginTop": 0}),
+                    html.Div(
+                        [
+                            html.Div("GDL before", style={"fontWeight": "bold"}),
+                            dcc.Upload(
+                                id={"type": "icr_group_upload", "group": group, "slot": "gdl_before"},
+                                children=html.Div(["Drag & Drop .txt or ", html.A("Select File")]),
+                                multiple=False,
+                                style={
+                                    "width": "100%",
+                                    "height": "48px",
+                                    "lineHeight": "48px",
+                                    "borderWidth": "1px",
+                                    "borderStyle": "dashed",
+                                    "borderRadius": "6px",
+                                    "textAlign": "center",
+                                    "marginBottom": "6px",
+                                },
+                            ),
+                            html.Div(
+                gdl_before.get("filename", "(no file)"),
+                                style={"fontSize": "12px", "color": "#444", "marginBottom": "8px"},
+                            ),
+                        ]
+                    ),
+                    html.Div(
+                        [
+                            html.Div("GDL after", style={"fontWeight": "bold"}),
+                            dcc.Upload(
+                                id={"type": "icr_group_upload", "group": group, "slot": "gdl_after"},
+                                children=html.Div(["Drag & Drop .txt or ", html.A("Select File")]),
+                                multiple=False,
+                                style={
+                                    "width": "100%",
+                                    "height": "48px",
+                                    "lineHeight": "48px",
+                                    "borderWidth": "1px",
+                                    "borderStyle": "dashed",
+                                    "borderRadius": "6px",
+                                    "textAlign": "center",
+                                    "marginBottom": "6px",
+                                },
+                            ),
+                            html.Div(
+                gdl_after.get("filename", "(no file)"),
+                                style={"fontSize": "12px", "color": "#444", "marginBottom": "8px"},
+                            ),
+                        ]
+                    ),
+                    html.Div(
+                        [
+                            html.Div("Measurements", style={"fontWeight": "bold"}),
+                            dcc.Upload(
+                                id={"type": "icr_group_upload", "group": group, "slot": "measurements"},
+                                children=html.Div(["Drag & Drop .txt or ", html.A("Select Files")]),
+                                multiple=True,
+                                style={
+                                    "width": "100%",
+                                    "height": "50px",
+                                    "lineHeight": "50px",
+                                    "borderWidth": "1px",
+                                    "borderStyle": "dashed",
+                                    "borderRadius": "6px",
+                                    "textAlign": "center",
+                                    "marginBottom": "6px",
+                                },
+                            ),
+                            html.Div(
+                                rows or html.Div("(no measurements)", style={"fontSize": "12px", "color": "#444"}),
+                                style={"maxHeight": "200px", "overflowY": "auto"},
+                            ),
+                        ]
+                    ),
+                ],
+                className="icr-group-card",
+                style={
+                    "width": "24%",
+                    "minWidth": "320px",
+                    "display": "inline-block",
+                    "verticalAlign": "top",
+                    "padding": "10px",
+                    "backgroundColor": background,
+                    "boxSizing": "border-box",
+                    "marginBottom": "10px",
+                    "marginRight": "10px",
+                    "borderRadius": "8px",
+                },
+            )
+        )
+
+    return cards, group_color_map
+
+
+def selected_series_map(values_list, ids_list) -> Dict[str, bool]:
+    selected = {}
+    for values, id_ in zip(values_list or [], ids_list or []):
+        if not id_:
+            continue
+        group = id_.get("group")
+        filename = id_.get("file")
+        if not group or not filename:
+            continue
+        key = series_key(group, filename)
+        selected[key] = filename in (values or [])
+    return selected
+
+
+def collect_measurements(
+    uploads_store: Dict,
+    selected: Dict[str, bool],
+    use_needle: bool,
+    measurement_area: float = DEFAULT_MEASUREMENT_AREA_CM2,
+    thermo_correction: bool = True,
+    series_styles=None,
+) -> Tuple[Dict[str, dict], Dict[str, dict], List[str]]:
+    uploads_store = uploads_store or {}
+    series_data: Dict[str, dict] = {}
+    gdl_data: Dict[str, dict] = {}
+    errors: List[str] = []
+
+    for group, group_data in uploads_store.items():
+        gdl_before = group_data.get("gdl_before") or {}
+        gdl_after = group_data.get("gdl_after") or {}
+        measurements = group_data.get("measurements", {}) or {}
+
+        if not gdl_before or not gdl_after:
+            if measurements:
+                errors.append(f"Group '{group}' has incomplete GDL files.")
+            continue
+
+        try:
+            df_gdl1 = read_tabular_bytes(decode_dcc_upload(gdl_before["contents"]))
+            df_gdl2 = read_tabular_bytes(decode_dcc_upload(gdl_after["contents"]))
+            gdl_before_summary = compute_gdl_plot_summary(df_gdl1)
+            gdl_after_summary = compute_gdl_plot_summary(df_gdl2)
+            gdl_avg = compute_gdl_avg(
+                df_gdl1,
+                df_gdl2,
+                use_needle=use_needle,
+                thermo_correction=thermo_correction,
+            )
+            gdl_data[group] = {
+                "before_pressure": gdl_before_summary["p_rounded"].tolist(),
+                "before_mean": gdl_before_summary["mean"].tolist(),
+                "before_std": gdl_before_summary["std"].tolist(),
+                "after_pressure": gdl_after_summary["p_rounded"].tolist(),
+                "after_mean": gdl_after_summary["mean"].tolist(),
+                "after_std": gdl_after_summary["std"].tolist(),
+            }
+        except Exception as exc:
+            errors.append(f"Group '{group}': GDL error ({exc})")
+            continue
+
+        for filename, meta in measurements.items():
+            key = series_key(group, filename)
+            if selected and not selected.get(key, False):
+                continue
+            try:
+                df_data = read_tabular_bytes(decode_dcc_upload(meta["contents"]))
+                summary = compute_measurement_summary(
+                    df_data,
+                    gdl_avg,
+                    use_needle=use_needle,
+                    measurement_area=measurement_area,
+                    thermo_correction=thermo_correction,
+                    selected_cycles=(series_styles or {}).get(key, {}).get("selected_cycles"),
+                    selected_currents=(series_styles or {}).get(key, {}).get("selected_currents"),
+                )
+                cycle_summary = summary.attrs.get("cycle_summary", pd.DataFrame())
+                current_density_summary = summary.attrs.get("current_density_summary", pd.DataFrame())
+                cycle_data = []
+                current_density_data = []
+                if not cycle_summary.empty:
+                    for cycle_number, cycle_frame in cycle_summary.groupby("cycle"):
+                        cycle_record = {
+                            "cycle": int(cycle_number),
+                            "pressure": cycle_frame["p_rounded"].tolist(),
+                            "icr_mean": cycle_frame["icr_mean"].tolist(),
+                        }
+                        if "tpr_mean" in cycle_frame:
+                            cycle_record["tpr_mean"] = cycle_frame["tpr_mean"].tolist()
+                        cycle_data.append(cycle_record)
+                if not current_density_summary.empty:
+                    for (cycle_number, current), density_frame in current_density_summary.groupby(["cycle", "current_rounded_mA"]):
+                        density_record = {
+                            "cycle": int(cycle_number),
+                            "current": int(current),
+                            "pressure": density_frame["p_rounded"].tolist(),
+                            "icr_mean": density_frame["icr_mean"].tolist(),
+                        }
+                        if "tpr_mean" in density_frame:
+                            density_record["tpr_mean"] = density_frame["tpr_mean"].tolist()
+                        current_density_data.append(density_record)
+                series_data[key] = {
+                    "group": group,
+                    "filename": filename,
+                    "measurement_area_cm2": float(df_data["measuring area / cm2"].mean()),
+                    "available_cycles": summary.attrs["available_cycles"],
+                    "available_currents": summary.attrs["available_currents"],
+                    "p_rounded": summary["p_rounded"].tolist(),
+                    "mean": summary["mean"].tolist(),
+                    "std": summary["std"].tolist(),
+                    "needle_mean": summary.get("needle_mean", pd.Series(dtype=float)).tolist(),
+                    "needle_std": summary.get("needle_std", pd.Series(dtype=float)).tolist(),
+                    "needle_overall_mean": summary.get("needle_overall_mean", pd.Series(dtype=float)).iloc[0]
+                    if "needle_overall_mean" in summary and not summary.empty else None,
+                    "needle_overall_std": summary.get("needle_overall_std", pd.Series(dtype=float)).iloc[0]
+                    if "needle_overall_std" in summary and not summary.empty else None,
+                    "cycles": cycle_data,
+                    "current_density": current_density_data,
+                }
+            except Exception as exc:
+                errors.append(f"{group}/{filename}: {exc}")
+
+    return series_data, gdl_data, errors
+
+
+def average_measurements(name, members):
+    """Average each measurement equally at each pressure; error is between-measurement SD."""
+    rows = []
+    for data in members:
+        for index, pressure in enumerate(data["p_rounded"]):
+            rows.append({"pressure": pressure, "icr": data["mean"][index],
+                         "tpr": data["needle_mean"][index] if index < len(data["needle_mean"]) else None})
+    frame = pd.DataFrame(rows, columns=["pressure", "icr", "tpr"])
+    frame["tpr"] = pd.to_numeric(frame["tpr"], errors="coerce")
+    grouped = frame.groupby("pressure").agg(icr=("icr", "mean"), std=("icr", "std"), tpr=("tpr", "mean"), tpr_std=("tpr", "std")).reset_index()
+    result = {
+        "group": "Averages", "filename": name,
+        "measurement_area_cm2": (
+            float(pd.Series([m.get("measurement_area_cm2") for m in members], dtype=float).mean())
+            if any(m.get("measurement_area_cm2") is not None for m in members) else None
+        ),
+        "available_cycles": sorted({v for d in members for v in d["available_cycles"]}),
+        "available_currents": sorted({v for d in members for v in d["available_currents"]}),
+        "p_rounded": grouped["pressure"].tolist(), "mean": grouped["icr"].tolist(),
+        "std": grouped["std"].tolist(), "needle_mean": grouped["tpr"].tolist(),
+        "needle_std": grouped["tpr_std"].tolist(), "cycles": [], "current_density": [],
+        "average_members": members,
+    }
+    overall = pd.Series([d.get("needle_overall_mean") for d in members], dtype=float).dropna()
+    result["needle_overall_mean"] = float(overall.mean()) if not overall.empty else None
+    result["needle_overall_std"] = float(overall.std()) if not overall.empty else None
+    for source, keys in (("cycles", ["cycle"]), ("current_density", ["cycle", "current"])):
+        points = []
+        for data in members:
+            for entry in data[source]:
+                for idx, pressure in enumerate(entry["pressure"]):
+                    point = {k: entry[k] for k in keys}
+                    point.update(pressure=pressure, icr_mean=entry["icr_mean"][idx],
+                                 tpr_mean=entry["tpr_mean"][idx] if "tpr_mean" in entry else None)
+                    points.append(point)
+        if not points:
+            continue
+        points_df = pd.DataFrame(points)
+        points_df["tpr_mean"] = pd.to_numeric(points_df["tpr_mean"], errors="coerce")
+        grouped_points = points_df.groupby(keys + ["pressure"], as_index=False)[["icr_mean", "tpr_mean"]].mean()
+        for group_key, group_frame in grouped_points.groupby(keys[0] if len(keys) == 1 else keys):
+            key_values = (group_key,) if len(keys) == 1 else group_key
+            entry = dict(zip(keys, key_values))
+            entry.update(pressure=group_frame["pressure"].tolist(), icr_mean=group_frame["icr_mean"].tolist())
+            if group_frame["tpr_mean"].notna().any():
+                entry["tpr_mean"] = group_frame["tpr_mean"].tolist()
+            result[source].append(entry)
+    return result
+
+
+def layout():
+    if not is_authenticated():
+        return html.Div(["Please ", dcc.Link("login", href="/login"), " to access the app."])
+
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.H3("ICR/TPR Analysis", style={"margin": 0}),
+                    dcc.Checklist(
+                        id="icr_dark_mode",
+                        options=[{"label": "Dark mode", "value": "dark"}],
+                        value=[],
+                        persistence=True,
+                        persistence_type="local",
+                        className="icr-darkmode-toggle",
+                        labelStyle={
+                            "display": "inline-flex",
+                            "alignItems": "center",
+                            "gap": "6px",
+                            "padding": "6px 12px",
+                            "border": "1px solid #ccd3dd",
+                            "borderRadius": "999px",
+                            "cursor": "pointer",
+                            "fontSize": "13px",
+                            "margin": 0,
+                        },
+                        inputStyle={"accentColor": "#3b82f6"},
+                    ),
+                ],
+                className="icr-page-header",
+                style={
+                    "display": "flex",
+                    "justifyContent": "space-between",
+                    "alignItems": "center",
+                    "marginBottom": "16px",
+                },
+            ),
+            html.Div(
+                [
+                    html.Div("Analysis Options", style={"fontWeight": "600", "marginBottom": "8px"}),
+                    html.Div(
+                        [
+                            html.Label("TPR (Needle):", style={"fontWeight": "500", "margin": 0}),
+                            dcc.RadioItems(
+                                id="icr_calc_mode",
+                                options=[
+                                    {"label": "yes", "value": "needle"},
+                                    {"label": "no", "value": "no_needle"},
+                                ],
+                                value="no_needle",
+                                inline=True,
+                                labelStyle={"marginRight": "16px"},
+                            ),
+                        ],
+                        style={"display": "flex", "alignItems": "center", "gap": "12px"},
+                    ),
+                    html.Div(
+                        [
+                            html.Label("Thermal Correction:", style={"fontWeight": "500", "margin": 0}),
+                            dcc.RadioItems(
+                                id="icr_thermo_correction",
+                                options=[
+                                    {"label": "yes", "value": "yes"},
+                                    {"label": "no", "value": "no"},
+                                ],
+                                value="yes",
+                                inline=True,
+                                labelStyle={"marginRight": "16px"},
+                            ),
+                        ],
+                        style={"display": "flex", "alignItems": "center", "gap": "12px", "marginTop": "8px"},
+                    ),
+                ],
+                className="icr-analysis-panel",
+                style={
+                    "border": "1px solid #c9d8ea",
+                    "borderLeft": "4px solid #4a90d9",
+                    "borderRadius": "8px",
+                    "padding": "12px 16px",
+                    "marginBottom": "16px",
+                    "backgroundColor": "#eef4fb",
+                },
+            ),
+            html.Div(
+                [
+                    html.Div("Import", style={"fontWeight": "600", "marginBottom": "8px"}),
+                    html.Div(
+                        [
+                            # Left: manual groups and drag-and-drop uploads
+                            html.Div(
+                                [
+                                    html.Div("Drag and Drop Import (Manual)", style={"fontWeight": "bold", "marginBottom": "10px"}),
+                                    html.Div(
+                                        [
+                                            html.Label("Create group"),
+                                            dcc.Input(
+                                                id="icr_new_group_name",
+                                                type="text",
+                                                placeholder="e.g. sample_set_01",
+                                                style={"width": "260px", "marginRight": "10px"},
+                                            ),
+                                            html.Button("Add group", id="icr_add_group_btn", n_clicks=0),
+                                            html.Button("Clear all", id="icr_clear_all_btn", n_clicks=0, style={"marginLeft": "10px"}),
+                                        ],
+                                        style={"display": "flex", "alignItems": "end", "gap": "10px", "flexWrap": "wrap"},
+                                    ),
+                                    html.Div(id="icr_action_msg", style={"marginTop": "8px"}),
+                                    html.Div(id="icr_group_cards_container", style={"display": "flex", "flexWrap": "wrap", "marginTop": "10px"}),
+                                ],
+                                style={"flex": "1", "minWidth": "340px", "paddingRight": "16px"},
+                            ),
+                            # Vertical separator between the two sections
+                            html.Div(className="icr-panel-divider", style={"width": "1px", "alignSelf": "stretch"}),
+                            # Right: folder import
+                            html.Div(
+                                [
+                                    html.Div("Folder Import (Auto)", style={"fontWeight": "600", "marginBottom": "4px"}),
+                                    html.Div(
+                                        "Enter a folder path accessible to the application server, containing measurements and gdl-correction subfolders.",
+                                        style={"fontSize": "12px", "marginBottom": "8px"},
+                                    ),
+                                    html.Div(
+                                        [
+                                            dcc.Input(id="icr_folder_path", type="text", placeholder="Folder path", style={"flex": "1", "minWidth": "0"}),
+                                            html.Button("Scan folder", id="icr_scan_folder", n_clicks=0),
+                                        ],
+                                        style={"display": "flex", "gap": "10px"},
+                                    ),
+                                    dcc.Store(id="icr_scanned_folder", storage_type="memory"),
+                                    dcc.Dropdown(id="icr_folder_measurements", options=[], value=[], multi=True, placeholder="Select measurements", style={"marginTop": "8px"}),
+                                    html.Div(
+                                        [
+                                            html.Button("Select all", id="icr_folder_select_all", n_clicks=0),
+                                            html.Button("Import selected measurements", id="icr_import_folder", n_clicks=0),
+                                        ],
+                                        style={"display": "flex", "gap": "10px", "marginTop": "8px"},
+                                    ),
+                                    html.Div(id="icr_folder_message", style={"marginTop": "8px", "whiteSpace": "pre-wrap", "fontSize": "12px"}),
+                                ],
+                                style={"flex": "1", "minWidth": "340px", "paddingLeft": "16px"},
+                            ),
+                        ],
+                        style={"display": "flex", "alignItems": "stretch"},
+                    ),
+                ],
+                className="icr-analysis-panel",
+                style={
+                    "border": "1px solid #c9d8ea",
+                    "borderLeft": "4px solid #4a90d9",
+                    "borderRadius": "8px",
+                    "padding": "12px 16px",
+                    "marginBottom": "16px",
+                    "backgroundColor": "#eef4fb",
+                },
+            ),
+            dcc.Store(id="icr_groups_store", storage_type="memory", data=[]),
+            dcc.Store(id="icr_average_groups", storage_type="memory", data={}),
+            dcc.Store(id="icr_uploads_store", storage_type="memory", data={}),
+            dcc.Store(id="icr_series_styles_store", storage_type="memory", data={}),
+            dcc.Store(id="icr_series_order_store", storage_type="memory", data=[]),
+            dcc.Store(id="icr_order_refresh_store", storage_type="memory", data=0),
+            dcc.Store(id="icr_separator_counter_store", storage_type="memory", data=0),
+            dcc.Store(id="icr_group_colors_store", storage_type="memory", data={}),
+            dcc.Store(id="icr_refresh_store", storage_type="memory", data=0),
+            html.Div(
+                [
+                    html.Div("Average measurements", style={"fontWeight": "600", "marginBottom": "4px"}),
+                    html.Div(
+                        "Each measurement contributes equally at each pressure. Error bars show the standard deviation between measurements.",
+                        style={"fontSize": "12px", "marginBottom": "8px"},
+                    ),
+                    html.Div(
+                        [
+                            dcc.Input(id="icr_average_name", type="text", placeholder="Name for averaged measurement", style={"flex": "1", "minWidth": "0"}),
+                            html.Button("Create average", id="icr_average_create", n_clicks=0),
+                        ],
+                        style={"display": "flex", "gap": "10px", "marginBottom": "8px"},
+                    ),
+                    dcc.Dropdown(id="icr_average_members", options=[], value=[], multi=True, placeholder="Select measurements to average"),
+                    html.Div(id="icr_average_message", style={"marginTop": "8px"}),
+                ],
+                className="icr-analysis-panel",
+                style={
+                    "border": "1px solid #c9d8ea",
+                    "borderLeft": "4px solid #4a90d9",
+                    "borderRadius": "8px",
+                    "padding": "12px 16px",
+                    "marginBottom": "16px",
+                    "backgroundColor": "#eef4fb",
+                },
+            ),
+            html.Div(
+                [
+                    html.H4("Trace Options", style={"marginTop": 0}),
+                    html.Div(
+                        [
+                            html.Label("Color scheme"),
+                            dcc.Dropdown(
+                                id="icr_color_scheme",
+                                options=[
+                                    {"label": "Default", "value": "default"},
+                                    {"label": "Plotly Bold", "value": "plotly_bold"},
+                                ],
+                                value="plotly_bold",
+                                clearable=False,
+                                style={"width": "220px"},
+                            ),
+                        ],
+                        style={"display": "flex", "flexDirection": "column", "marginBottom": "10px"},
+                    ),
+                    html.Div(
+                        [
+                            html.Div("Name: legend label", style={"fontSize": "12px", "color": "#444"}),
+                            html.Div("Color: line color", style={"fontSize": "12px", "color": "#444"}),
+                            html.Div("Dash: line style", style={"fontSize": "12px", "color": "#444"}),
+                            html.Div("Width: line thickness", style={"fontSize": "12px", "color": "#444"}),
+                            html.Div("Opacity: line transparency", style={"fontSize": "12px", "color": "#444"}),
+                            html.Button("Add separator", id="icr_add_separator_btn", n_clicks=0),
+                        ],
+                        style={"display": "flex", "gap": "18px", "flexWrap": "wrap", "marginBottom": "8px"},
+                    ),
+                    html.Div(id="icr_series_controls"),
+                ],
+                className="icr-style-panel",
+                style={
+                    "border": "1px solid #ddd",
+                    "borderRadius": "8px",
+                    "padding": "12px",
+                    "marginBottom": "16px",
+                    "backgroundColor": "#fafafa",
+                },
+            ),
+            html.Div(
+                [
+                    html.Div("Plot Options", style={"fontWeight": "600", "marginBottom": "10px"}),
+            html.Div(
+                [
+                    html.Label("Legend position (x / y)"),
+                    html.Div(
+                        [
+                            dcc.Input(
+                                id="icr_legend_x",
+                                type="number",
+                                value=0.98,
+                                step=0.01,
+                                style={"width": "90px"},
+                            ),
+                            dcc.Input(
+                                id="icr_legend_y",
+                                type="number",
+                                value=0.98,
+                                step=0.01,
+                                style={"width": "90px"},
+                            ),
+                            dcc.RadioItems(
+                                id="icr_legend_preset",
+                                options=[
+                                    {"label": "Preset: beside plot", "value": "default"},
+                                    {"label": "Preset: top left", "value": "top_left"},
+                                    {"label": "Preset: top right", "value": "top_right"},
+                                ],
+                                value="default",
+                                inline=True,
+                                style={"marginLeft": "12px"},
+                            ),
+                            dcc.Checklist(
+                                id="icr_hide_legend",
+                                options=[{"label": "Hide legend", "value": "on"}],
+                                value=[],
+                                inline=True,
+                            ),
+                            dcc.Checklist(
+                                id="icr_hide_titles",
+                                options=[{"label": "Hide graph titles", "value": "on"}],
+                                value=["on"],
+                                inline=True,
+                            ),
+                            dcc.Checklist(
+                                id="icr_hide_line_grid",
+                                options=[{"label": "Remove grid from line and bar plots", "value": "on"}],
+                                value=[],
+                                inline=True,
+                            ),
+                        ],
+                        style={"display": "flex", "gap": "8px", "alignItems": "center"},
+                    ),
+                ],
+                style={"display": "flex", "flexDirection": "column", "gap": "6px", "marginBottom": "12px"},
+            ),
+            html.Div(
+                [
+                    html.Label("Bar pressure"),
+                    dcc.Dropdown(
+                        id="icr_bar_pressure",
+                        options=[{"label": "10 bar", "value": 10}],
+                        value=10,
+                        clearable=False,
+                        style={"width": "180px"},
+                    ),
+                ],
+                style={"display": "flex", "flexDirection": "column", "marginBottom": "12px"},
+            ),
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Label("Y-axis"),
+                                dcc.Input(
+                                    id="icr_y_label",
+                                    type="text",
+                                    value="R_contact [mΩ·cm²]",
+                                    style={"width": "220px"},
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Y min / Y max"),
+                                html.Div(
+                                    [
+                                        dcc.Input(id="icr_y_min", type="number", placeholder="auto", style={"width": "90px"}),
+                                        dcc.Input(id="icr_y_max", type="number", placeholder="auto", style={"width": "90px"}),
+                                    ],
+                                    style={"display": "flex", "gap": "6px"},
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Measurement area [cm²]"),
+                                dcc.Input(
+                                    id="icr_measurement_area",
+                                    type="number",
+                                    value=DEFAULT_MEASUREMENT_AREA_CM2,
+                                    min=0.01,
+                                    step=0.01,
+                                    style={"width": "120px"},
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Line-Plot Preset"),
+                                dcc.RadioItems(
+                                    id="icr_line_size_preset",
+                                    options=[
+                                        {"label": "Standard", "value": "default"},
+                                        {"label": "Large", "value": "large"},
+                                    ],
+                                    value="default",
+                                    inline=True,
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Line plot (W x H)"),
+                                html.Div(
+                                    [
+                                        dcc.Input(
+                                            id="icr_line_width",
+                                            type="number",
+                                            min=400,
+                                            max=2000,
+                                            step=50,
+                                            value=800,
+                                            style={"width": "90px"},
+                                        ),
+                                        dcc.Input(
+                                            id="icr_line_height",
+                                            type="number",
+                                            min=300,
+                                            max=2000,
+                                            step=50,
+                                            value=600,
+                                            style={"width": "90px"},
+                                        ),
+                                    ],
+                                    style={"display": "flex", "gap": "6px"},
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Bar-Plot Preset"),
+                                dcc.RadioItems(
+                                    id="icr_bar_size_preset",
+                                    options=[
+                                        {"label": "Standard", "value": "default"},
+                                        {"label": "Large", "value": "large"},
+                                    ],
+                                    value="default",
+                                    inline=True,
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Bar spacing"),
+                                dcc.Checklist(
+                                    id="icr_bar_no_gap",
+                                    options=[{"label": "No gap between separators", "value": "on"}],
+                                    value=[],
+                                    inline=True,
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Bar values and errors"),
+                                dcc.Checklist(
+                                    id="icr_show_bar_labels",
+                                    options=[{"label": "Show", "value": "on"}],
+                                    value=["on"],
+                                    inline=True,
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Average measurements"),
+                                dcc.Checklist(
+                                    id="icr_show_average_points",
+                                    options=[{"label": "Show individual measurement means", "value": "on"}],
+                                    value=[],
+                                    inline=True,
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                        html.Div(
+                            [
+                                html.Label("Bar plot (W x H)"),
+                                html.Div(
+                                    [
+                                        dcc.Input(
+                                            id="icr_bar_width",
+                                            type="number",
+                                            min=300,
+                                            max=2000,
+                                            step=50,
+                                            value=800,
+                                            style={"width": "90px"},
+                                        ),
+                                        dcc.Input(
+                                            id="icr_bar_height",
+                                            type="number",
+                                            min=300,
+                                            max=2000,
+                                            step=50,
+                                            value=600,
+                                            style={"width": "90px"},
+                                        ),
+                                    ],
+                                    style={"display": "flex", "gap": "6px"},
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column"},
+                        ),
+                    ],
+                    style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "end"},
+                ),
+                html.Div(style={"height": "8px"}),
+                html.Button("Update Plot", id="icr_update_button", n_clicks=0),
+                html.Div(id="icr_status_message", style={"marginTop": "8px", "color": "#444"}),
+            ],
+            style={"marginBottom": "0"},
+        ),
+                ],
+                className="icr-analysis-panel",
+                style={
+                    "border": "1px solid #c9d8ea",
+                    "borderLeft": "4px solid #4a90d9",
+                    "borderRadius": "8px",
+                    "padding": "12px 16px",
+                    "marginBottom": "16px",
+                    "backgroundColor": "#eef4fb",
+                },
+            ),
+        # ICR row: line plot left, bar plot right
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div("ICR vs. Pressure", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
+                ),
+                html.Div(
+                    [
+                        html.Div("ICR @ 10 bar", id="icr_bar_plot_header", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_bar_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
+                ),
+            ],
+            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
+        ),
+        # GDL row: line plot left, bar plot right
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div("GDL Resistance", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_gdl_line_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
+                ),
+                html.Div(
+                    [
+                        html.Div("GDL Resistance @ 10 bar", id="icr_gdl_bar_header", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_gdl_bar_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
+                ),
+            ],
+            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
+        ),
+        # TPR row: line plot left, bar plot right (needle mode only)
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div("TPR vs. Pressure", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_needle_line_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    id="icr_needle_line_container",
+                    style={"flex": "1", "minWidth": "420px", "display": "none", "flexDirection": "column", "alignItems": "center"},
+                ),
+                html.Div(
+                    [
+                        html.Div("TPR @ 10 bar", id="icr_needle_bar_header", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_needle_pressure_bar_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    id="icr_needle_pressure_bar_container",
+                    style={"flex": "1", "minWidth": "420px", "display": "none", "flexDirection": "column", "alignItems": "center"},
+                ),
+            ],
+            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
+        ),
+        # Overall TPR bar plot (needle mode only)
+        html.Div(
+            [
+                html.Div("TPR", className="icr-plot-header"),
+                dcc.Graph(
+                    id="icr_needle_bar_plot",
+                    config={
+                        "displaylogo": False,
+                        "editable": True,
+                        "toImageButtonOptions": {"format": "svg"},
+                    },
+                ),
+            ],
+            id="icr_needle_bar_container",
+            style={"display": "none", "flexDirection": "column", "alignItems": "center", "marginBottom": "28px"},
+        ),
+        html.Div(
+            [
+                html.Label("Cycle measurement"),
+                dcc.Dropdown(
+                    id="icr_cycle_measurement",
+                    options=[],
+                    value=None,
+                    clearable=False,
+                    placeholder="Select a measurement",
+                    style={"width": "420px", "marginBottom": "8px"},
+                ),
+                html.Div("ICR by cycle", className="icr-plot-header"),
+                dcc.Graph(
+                    id="icr_cycle_icr_plot",
+                    config={
+                        "displaylogo": False,
+                        "editable": True,
+                        "toImageButtonOptions": {"format": "svg"},
+                    },
+                ),
+                html.Label("Cycle for current plot"),
+                dcc.Dropdown(
+                    id="icr_current_cycle",
+                    options=[],
+                    value=None,
+                    clearable=False,
+                    placeholder="Select a cycle",
+                    style={"width": "220px", "marginBottom": "8px"},
+                ),
+                html.Div("ICR vs. Pressure by current", className="icr-plot-header"),
+                dcc.Graph(
+                    id="icr_current_density_plot",
+                    config={
+                        "displaylogo": False,
+                        "editable": True,
+                        "toImageButtonOptions": {"format": "svg"},
+                    },
+                ),
+                html.Div(
+                    [
+                        html.Div("TPR by cycle", className="icr-plot-header"),
+                        dcc.Graph(
+                            id="icr_cycle_tpr_plot",
+                            config={
+                                "displaylogo": False,
+                                "editable": True,
+                                "toImageButtonOptions": {"format": "svg"},
+                            },
+                        ),
+                    ],
+                    id="icr_cycle_tpr_container",
+                ),
+            ],
+            style={"display": "flex", "flexDirection": "column", "alignItems": "center", "marginBottom": "28px"},
+        ),
+    ],
+    id="icr_page_root",
+    className="icr-page",
+    style={"backgroundColor": "white", "padding": "20px"},
+)
+
+
+@callback(Output("icr_page_root", "className"), Input("icr_dark_mode", "value"))
+def set_icr_theme(value):
+    return "icr-page icr-dark" if "dark" in (value or []) else "icr-page"
+
+
+@callback(
+    Output("icr_folder_measurements", "options"),
+    Output("icr_folder_measurements", "value"),
+    Output("icr_scanned_folder", "data"),
+    Output("icr_folder_message", "children"),
+    Input("icr_scan_folder", "n_clicks"),
+    State("icr_folder_path", "value"),
+    prevent_initial_call=True,
+)
+def scan_folder_callback(n_clicks, folder):
+    if not is_authenticated():
+        return [], [], None, "Please log in to import files."
+    try:
+        if not folder or not folder.strip():
+            raise ValueError("Enter a folder path.")
+        matches, warnings = scan_measurement_folder(folder)
+        options = [
+            {"label": f"{name} | GDL: {match['before'].name} → {match['after'].name}", "value": name}
+            for name, match in matches.items()
+        ]
+        message = f"Found {len(options)} measurements with matching GDL files."
+        if warnings:
+            message += "\n" + "\n".join(warnings)
+        return options, [], str(Path(folder).expanduser().resolve()), message
+    except (OSError, ValueError) as exc:
+        return [], [], None, f"Cannot scan folder: {exc}"
+
+
+@callback(
+    Output("icr_folder_measurements", "value", allow_duplicate=True),
+    Input("icr_folder_select_all", "n_clicks"),
+    State("icr_folder_measurements", "options"),
+    prevent_initial_call=True,
+)
+def select_all_folder_measurements(n_clicks, options):
+    return [option["value"] for option in (options or [])]
+
+
+@callback(
+    Output("icr_groups_store", "data", allow_duplicate=True),
+    Output("icr_uploads_store", "data", allow_duplicate=True),
+    Output("icr_refresh_store", "data", allow_duplicate=True),
+    Output("icr_folder_message", "children", allow_duplicate=True),
+    Input("icr_import_folder", "n_clicks"),
+    State("icr_scanned_folder", "data"),
+    State("icr_folder_measurements", "value"),
+    State("icr_groups_store", "data"),
+    State("icr_uploads_store", "data"),
+    State("icr_refresh_store", "data"),
+    prevent_initial_call=True,
+)
+def import_folder_measurements(n_clicks, folder, selected_names, groups, uploads, refresh):
+    if not is_authenticated():
+        return no_update, no_update, no_update, "Please log in to import files."
+    if not folder or not selected_names:
+        return no_update, no_update, no_update, "Scan a folder and select measurements first."
+    try:
+        matches, _ = scan_measurement_folder(folder)
+        groups = list(groups or [])
+        uploads = dict(uploads or {})
+        messages = []
+        for name in selected_names:
+            match = matches.get(name)
+            if not match:
+                messages.append(f"Skipped {name}: matching files are unavailable.")
+                continue
+            try:
+                def encode_file(path):
+                    return "data:text/plain;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+                measurement = encode_file(match["measurement"])
+                before = encode_file(match["before"])
+                after = encode_file(match["after"])
+            except OSError as exc:
+                messages.append(f"Skipped {name}: {exc}")
+                continue
+            before_data = {"filename": match["before"].name, "contents": before}
+            after_data = {"filename": match["after"].name, "contents": after}
+            group = next((
+                existing for existing, data in uploads.items()
+                if data.get("gdl_before") == before_data and data.get("gdl_after") == after_data
+            ), None)
+            if group is None:
+                base = sanitize_group_name(f"{match['before'].stem}_{match['after'].stem}") or "gdl_group"
+                group = base
+                suffix = 2
+                while group in groups or group in uploads:
+                    group = f"{base}_{suffix}"
+                    suffix += 1
+                groups.append(group)
+                uploads[group] = {"gdl_before": before_data, "gdl_after": after_data, "measurements": {}}
+            else:
+                uploads[group] = dict(uploads[group])
+                uploads[group]["measurements"] = dict(uploads[group].get("measurements") or {})
+                if group not in groups:
+                    groups.append(group)
+            measurement_files = uploads[group]["measurements"]
+            if name in measurement_files and measurement_files[name].get("contents") == measurement:
+                messages.append(f"Already imported {name} in group '{group}'.")
+                continue
+            imported_name = unique_filename(measurement_files, name)
+            measurement_files[imported_name] = {"contents": measurement}
+            messages.append(f"Imported {imported_name} into group '{group}': {match['before'].name} → {match['after'].name}.")
+        return sorted(groups), uploads, int(refresh or 0) + 1, "\n".join(messages)
+    except (OSError, ValueError) as exc:
+        return no_update, no_update, no_update, f"Cannot import folder: {exc}"
+
+
+@callback(
+    Output("icr_average_members", "options"),
+    Input("icr_uploads_store", "data"),
+)
+def average_member_options(uploads):
+    return [{"label": f"{group} / {name}", "value": series_key(group, name)}
+            for group, data in (uploads or {}).items()
+            for name in (data.get("measurements") or {})]
+
+
+@callback(
+    Output("icr_average_groups", "data"),
+    Output("icr_average_message", "children"),
+    Input("icr_average_create", "n_clicks"),
+    Input("icr_clear_all_btn", "n_clicks"),
+    State("icr_average_name", "value"),
+    State("icr_average_members", "value"),
+    State("icr_average_groups", "data"),
+    prevent_initial_call=True,
+)
+def create_average(n_clicks, clear_clicks, name, members, averages):
+    if ctx.triggered_id == "icr_clear_all_btn":
+        return {}, ""
+    name = (name or "").strip()
+    members = list(dict.fromkeys(members or []))
+    if not name or len(members) < 2:
+        return no_update, "Enter a name and select at least two measurements."
+    averages = dict(averages or {})
+    if name in averages:
+        return no_update, "An average with this name already exists."
+    averages[name] = members
+    return averages, f"Created average '{name}'."
+
+
+@callback(
+    Output("icr_groups_store", "data"),
+    Output("icr_action_msg", "children"),
+    Input("icr_add_group_btn", "n_clicks"),
+    State("icr_new_group_name", "value"),
+    State("icr_groups_store", "data"),
+    prevent_initial_call=True,
+)
+def add_group(n_clicks, new_name, groups):
+    groups = list(groups or [])
+    safe = sanitize_group_name(new_name)
+
+    if not safe:
+        return groups, html.Div("Please provide a valid group name.", style={"color": "crimson"})
+    if safe in groups:
+        return groups, html.Div(f"Group '{safe}' already exists.", style={"color": "#555"})
+
+    groups.append(safe)
+    groups = sorted(set(groups))
+    return groups, html.Div(f"Created group '{safe}'.", style={"color": "green"})
+
+
+@callback(
+    Output("icr_groups_store", "data", allow_duplicate=True),
+    Output("icr_uploads_store", "data", allow_duplicate=True),
+    Output("icr_series_styles_store", "data", allow_duplicate=True),
+    Output("icr_group_colors_store", "data", allow_duplicate=True),
+    Output("icr_refresh_store", "data", allow_duplicate=True),
+    Output("icr_action_msg", "children", allow_duplicate=True),
+    Input("icr_clear_all_btn", "n_clicks"),
+    prevent_initial_call=True,
+)
+def clear_all(n_clicks):
+    return [], {}, {}, {}, 0, html.Div("Cleared groups, uploads and styles (in-memory).", style={"color": "#333"})
+
+
+@callback(
+    Output("icr_uploads_store", "data"),
+    Output("icr_refresh_store", "data"),
+    Output("icr_action_msg", "children", allow_duplicate=True),
+    Input({"type": "icr_group_upload", "group": ALL, "slot": ALL}, "contents"),
+    State({"type": "icr_group_upload", "group": ALL, "slot": ALL}, "filename"),
+    State({"type": "icr_group_upload", "group": ALL, "slot": ALL}, "id"),
+    State("icr_uploads_store", "data"),
+    State("icr_refresh_store", "data"),
+    prevent_initial_call=True,
+)
+def handle_group_upload(all_contents, all_filenames, all_ids, uploads_store, refresh_counter):
+    uploads_store = uploads_store or {}
+    refresh_counter = int(refresh_counter or 0)
+
+    if not all_contents:
+        return no_update, no_update, no_update
+
+    messages = []
+    any_saved = False
+
+    for contents, filenames, id_ in zip(all_contents, all_filenames, all_ids):
+        group = id_["group"]
+        slot = id_["slot"]
+        uploads_store.setdefault(group, {})
+
+        if slot in {"gdl_before", "gdl_after"}:
+            pairs = normalize_upload_list(contents, filenames)
+            if not pairs:
+                continue
+            contents_value, filename = pairs[0]
+            if filename is None:
+                continue
+            ext = ("." + str(filename).split(".")[-1]).lower() if "." in str(filename) else ""
+            if ext != ".txt":
+                messages.append(f"Skipped '{filename}' (unsupported type).")
+                continue
+            uploads_store[group][slot] = {"contents": contents_value, "filename": str(filename)}
+            messages.append(f"Set {slot} for group '{group}' to '{filename}'.")
+            any_saved = True
+            continue
+
+        if slot == "measurements":
+            if contents is None:
+                continue
+            uploads_store[group].setdefault("measurements", {})
+            measurement_files = uploads_store[group]["measurements"]
+            for contents_value, filename in normalize_upload_list(contents, filenames):
+                if filename is None:
+                    continue
+                ext = ("." + str(filename).split(".")[-1]).lower() if "." in str(filename) else ""
+                if ext != ".txt":
+                    messages.append(f"Skipped '{filename}' (unsupported type).")
+                    continue
+                final_name = unique_filename(measurement_files, str(filename))
+                measurement_files[final_name] = {"contents": contents_value}
+                messages.append(f"Added '{final_name}' to group '{group}'.")
+                any_saved = True
+
+    if not any_saved:
+        return no_update, no_update, html.Div("No files added.", style={"color": "crimson"})
+
+    return uploads_store, refresh_counter + 1, html.Div(" | ".join(messages), style={"color": "#333"})
+
+
+@callback(
+    Output("icr_group_cards_container", "children"),
+    Output("icr_group_colors_store", "data"),
+    Input("icr_groups_store", "data"),
+    Input("icr_uploads_store", "data"),
+    Input("icr_refresh_store", "data"),
+)
+def render_groups(groups, uploads_store, _refresh):
+    cards, group_color_map = build_group_cards(groups or [], uploads_store or {})
+    return cards, group_color_map
+
+
+@callback(
+    Output("icr_legend_x", "value"),
+    Output("icr_legend_y", "value"),
+    Input("icr_legend_preset", "value"),
+    prevent_initial_call=True,
+)
+def apply_legend_preset(preset):
+    if preset == "top_left":
+        return 0.02, 0.98
+    if preset == "top_right":
+        return 0.98, 0.98
+    if preset == "default":
+        return 0.98, 0.98
+    return no_update, no_update
+
+
+@callback(
+    Output("icr_line_width", "value"),
+    Output("icr_line_height", "value"),
+    Input("icr_line_size_preset", "value"),
+    prevent_initial_call=True,
+)
+def apply_line_size_preset(preset):
+    if preset == "large":
+        return 1400, 800
+    if preset == "default":
+        return 800, 600
+    return no_update, no_update
+
+
+@callback(
+    Output("icr_bar_width", "value"),
+    Output("icr_bar_height", "value"),
+    Input("icr_bar_size_preset", "value"),
+    prevent_initial_call=True,
+)
+def apply_bar_size_preset(preset):
+    if preset == "large":
+        return 1400, 1000
+    if preset == "default":
+        return 800, 600
+    return no_update, no_update
+
+
+@callback(
+    Output("icr_series_styles_store", "data", allow_duplicate=True),
+    Input({"type": "icr_series_name", "key": ALL}, "value"),
+    Input({"type": "icr_series_color", "key": ALL}, "value"),
+    Input({"type": "icr_series_dash", "key": ALL}, "value"),
+    Input({"type": "icr_series_width", "key": ALL}, "value"),
+    Input({"type": "icr_series_opacity", "key": ALL}, "value"),
+    Input({"type": "icr_bar_pattern", "key": ALL}, "value"),
+    Input({"type": "icr_series_error", "key": ALL}, "value"),
+    Input({"type": "icr_series_cycles", "key": ALL}, "value"),
+    Input({"type": "icr_series_currents", "key": ALL}, "value"),
+    Input({"type": "icr_series_visible", "key": ALL}, "value"),
+    State({"type": "icr_series_name", "key": ALL}, "id"),
+    State({"type": "icr_series_color", "key": ALL}, "id"),
+    State({"type": "icr_series_dash", "key": ALL}, "id"),
+    State({"type": "icr_series_width", "key": ALL}, "id"),
+    State({"type": "icr_series_opacity", "key": ALL}, "id"),
+    State({"type": "icr_bar_pattern", "key": ALL}, "id"),
+    State({"type": "icr_series_error", "key": ALL}, "id"),
+    State({"type": "icr_series_cycles", "key": ALL}, "id"),
+    State({"type": "icr_series_currents", "key": ALL}, "id"),
+    State({"type": "icr_series_visible", "key": ALL}, "id"),
+    State("icr_series_styles_store", "data"),
+    prevent_initial_call=True,
+)
+def update_series_styles(names, colors, dashes, widths, opacities, bar_patterns, errors, cycles, currents, visibility,
+                         name_ids, color_ids, dash_ids, width_ids, opacity_ids,
+                         bar_pattern_ids, error_ids, cycle_ids, current_ids, visibility_ids, store):
+    store = dict(store or {})
+
+    for v, i_ in zip(names or [], name_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        store.setdefault(key, {})
+        store[key]["name"] = v or ""
+
+    for v, i_ in zip(colors or [], color_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        store.setdefault(key, {})
+        store[key]["color"] = v
+
+    for v, i_ in zip(dashes or [], dash_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        store.setdefault(key, {})
+        store[key]["dash"] = v
+
+    for v, i_ in zip(widths or [], width_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        try:
+            width_value = int(v)
+        except (TypeError, ValueError):
+            width_value = 2
+        store.setdefault(key, {})
+        store[key]["width"] = max(1, min(width_value, 10))
+
+    for v, i_ in zip(opacities or [], opacity_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        store.setdefault(key, {})
+        store[key]["opacity"] = float(v)
+
+    for v, i_ in zip(bar_patterns or [], bar_pattern_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        store.setdefault(key, {})
+        store[key]["icr_bar_pattern"] = v
+
+    for v, i_ in zip(errors or [], error_ids or []):
+        key = i_.get("key")
+        if not key:
+            continue
+        store.setdefault(key, {})
+        store[key]["show_error"] = bool(v)
+
+    for values, ids, field in ((cycles, cycle_ids, "selected_cycles"), (currents, current_ids, "selected_currents")):
+        for value, item_id in zip(values or [], ids or []):
+            key = item_id.get("key")
+            if key:
+                store.setdefault(key, {})[field] = value or []
+
+    for value, item_id in zip(visibility or [], visibility_ids or []):
+        key = item_id.get("key")
+        if key:
+            store.setdefault(key, {})["visible"] = "show" in (value or [])
+
+    return store
+
+
+# -------------------------
+# Series order
+# -------------------------
+@callback(
+    Output("icr_series_order_store", "data", allow_duplicate=True),
+    Output("icr_order_refresh_store", "data", allow_duplicate=True),
+    Input({"type": "icr_series_move", "direction": ALL, "key": ALL}, "n_clicks"),
+    State({"type": "icr_series_move", "direction": ALL, "key": ALL}, "id"),
+    State("icr_series_order_store", "data"),
+    State("icr_order_refresh_store", "data"),
+    prevent_initial_call=True,
+)
+def reorder_series(_clicks, move_ids, order_store, refresh_counter):
+    if not ctx.triggered_id:
+        return no_update, no_update
+    order = list(order_store or [])
+    move_id = ctx.triggered_id
+    if not isinstance(move_id, dict):
+        return no_update, no_update
+    key = move_id.get("key")
+    direction = move_id.get("direction")
+    if not key or key not in order:
+        return no_update, no_update
+    idx = order.index(key)
+    if direction == "up" and idx > 0:
+        order[idx - 1], order[idx] = order[idx], order[idx - 1]
+    elif direction == "down" and idx < len(order) - 1:
+        order[idx + 1], order[idx] = order[idx], order[idx + 1]
+    else:
+        return no_update, no_update
+    refresh_counter = int(refresh_counter or 0)
+    return order, refresh_counter + 1
+
+
+@callback(
+    Output("icr_series_order_store", "data", allow_duplicate=True),
+    Output("icr_order_refresh_store", "data", allow_duplicate=True),
+    Output("icr_separator_counter_store", "data"),
+    Input("icr_add_separator_btn", "n_clicks"),
+    State("icr_series_order_store", "data"),
+    State("icr_order_refresh_store", "data"),
+    State("icr_separator_counter_store", "data"),
+    prevent_initial_call=True,
+)
+def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
+    if not n_clicks:
+        return no_update, no_update, no_update
+    order = list(order_store or [])
+    counter = int(separator_counter or 0) + 1
+    key = f"__sep__{counter}"
+    order.append(key)
+    refresh_counter = int(refresh_counter or 0)
+    return order, refresh_counter + 1, counter
+
+
+@callback(
+    Output("icr_series_controls", "children"),
+    Output("icr_series_styles_store", "data"),
+    Output("icr_series_order_store", "data", allow_duplicate=True),
+    Output("icr_plot", "figure"),
+    Output("icr_bar_plot", "figure"),
+    Output("icr_bar_pressure", "options"),
+    Output("icr_needle_bar_plot", "figure"),
+    Output("icr_needle_bar_container", "style"),
+    Output("icr_needle_pressure_bar_plot", "figure"),
+    Output("icr_needle_pressure_bar_container", "style"),
+    Output("icr_gdl_line_plot", "figure"),
+    Output("icr_gdl_bar_plot", "figure"),
+    Output("icr_cycle_measurement", "options"),
+    Output("icr_cycle_measurement", "value"),
+    Output("icr_cycle_icr_plot", "figure"),
+    Output("icr_current_cycle", "options"),
+    Output("icr_current_cycle", "value"),
+    Output("icr_current_density_plot", "figure"),
+    Output("icr_cycle_tpr_plot", "figure"),
+    Output("icr_cycle_tpr_container", "style"),
+    Output("icr_status_message", "children"),
+    Output("icr_bar_plot_header", "children"),
+    Output("icr_needle_bar_header", "children"),
+    Output("icr_gdl_bar_header", "children"),
+    Output("icr_needle_line_plot", "figure"),
+    Output("icr_needle_line_container", "style"),
+    Input("icr_update_button", "n_clicks"),
+    Input("icr_order_refresh_store", "data"),
+    Input("icr_bar_pressure", "value"),
+    Input("icr_color_scheme", "value"),
+    Input("icr_cycle_measurement", "value"),
+    Input("icr_current_cycle", "value"),
+    Input("icr_average_groups", "data"),
+    State("icr_uploads_store", "data"),
+    State("icr_group_colors_store", "data"),
+    State({"type": "icr_file_selector", "group": ALL, "file": ALL}, "value"),
+    State({"type": "icr_file_selector", "group": ALL, "file": ALL}, "id"),
+    State("icr_series_styles_store", "data"),
+    State("icr_series_order_store", "data"),
+    State("icr_calc_mode", "value"),
+    State("icr_thermo_correction", "value"),
+    State("icr_legend_x", "value"),
+    State("icr_legend_y", "value"),
+    State("icr_hide_legend", "value"),
+    State("icr_hide_titles", "value"),
+    State("icr_hide_line_grid", "value"),
+    State("icr_y_min", "value"),
+    State("icr_y_max", "value"),
+    State("icr_measurement_area", "value"),
+    State("icr_line_width", "value"),
+    State("icr_line_height", "value"),
+    State("icr_bar_width", "value"),
+    State("icr_bar_height", "value"),
+    State("icr_bar_no_gap", "value"),
+    State("icr_show_bar_labels", "value"),
+    State("icr_show_average_points", "value"),
+    prevent_initial_call=True,
+)
+def update_plot(
+    n_clicks,
+    _order_refresh,
+    bar_pressure,
+    color_scheme,
+    cycle_measurement,
+    current_cycle,
+    average_groups,
+    uploads_store,
+    group_colors,
+    selected_values,
+    selected_ids,
+    style_store,
+    series_order_store,
+    calc_mode,
+    thermo_correction,
+    legend_x,
+    legend_y,
+    hide_legend,
+    hide_titles,
+    hide_line_grid,
+    y_min,
+    y_max,
+    measurement_area,
+    line_width,
+    line_height,
+    bar_width,
+    bar_height,
+    bar_no_gap,
+    show_bar_labels,
+    show_average_points,
+):
+    fig = go.Figure()
+    bar_fig = go.Figure()
+    needle_line_fig = go.Figure()
+    needle_bar_fig = go.Figure()
+    needle_pressure_bar_fig = go.Figure()
+    gdl_line_fig = go.Figure()
+    gdl_bar_fig = go.Figure()
+    cycle_icr_fig = go.Figure()
+    current_density_fig = go.Figure()
+    cycle_tpr_fig = go.Figure()
+    selected = selected_series_map(selected_values, selected_ids)
+    use_needle = calc_mode == "needle"
+    thermo_correction = (thermo_correction or "yes") != "no"
+    measurement_area = (
+        DEFAULT_MEASUREMENT_AREA_CM2
+        if measurement_area is None
+        else float(measurement_area)
+    )
+    if measurement_area <= 0:
+        measurement_area = DEFAULT_MEASUREMENT_AREA_CM2
+    series_data, gdl_data, errors = collect_measurements(
+        uploads_store or {},
+        selected,
+        use_needle=use_needle,
+        measurement_area=measurement_area,
+        thermo_correction=thermo_correction,
+        series_styles=style_store,
+    )
+    for average_name, members in (average_groups or {}).items():
+        average_key = series_key("__averages__", average_name)
+        average_styles = {member: (style_store or {}).get(average_key, {}) for member in members}
+        member_data, _, member_errors = collect_measurements(
+            uploads_store or {}, {member: True for member in members}, use_needle=use_needle,
+            measurement_area=measurement_area, thermo_correction=thermo_correction,
+            series_styles=average_styles,
+        )
+        missing = [member for member in members if member not in member_data]
+        if missing:
+            errors.append(f"Average '{average_name}' unavailable: missing or invalid measurements: {', '.join(missing)}")
+            errors.extend(member_errors)
+            continue
+        series_data[average_key] = average_measurements(average_name, [member_data[member] for member in members])
+    style_store = dict(style_store or {})
+    series_order_store = list(series_order_store or [])
+    group_colors = group_colors or {}
+    legend_x = 0.98 if legend_x is None else float(legend_x)
+    legend_y = 0.98 if legend_y is None else float(legend_y)
+    legend_xanchor = "left" if legend_x <= 0.5 else "right"
+    line_width = line_width or 800
+    line_height = line_height or 600
+    bar_width = bar_width or 800
+    bar_height = bar_height or 600
+    bar_pressure = 10 if bar_pressure is None else float(bar_pressure)
+    show_legend = "on" not in (hide_legend or [])
+    show_titles = "on" not in (hide_titles or [])
+    show_line_grid = "on" not in (hide_line_grid or [])
+    bar_gap = 0 if bar_no_gap else 0.2
+    y_range = [float(y_min) if y_min is not None else None, float(y_max) if y_max is not None else None]
+    show_bar_labels = "on" in (show_bar_labels or [])
+    show_average_points = "on" in (show_average_points or [])
+
+    controls = []
+    color_options = COLOR_SCHEMES.get(color_scheme or "default", COLOR_OPTIONS)
+    palette = [opt["value"] for opt in color_options] or ["black"]
+
+    series_keys = list(series_data.keys())
+    cycle_options = [
+        {
+            "label": f"{data['group']} / {data['filename']}",
+            "value": key,
+        }
+        for key, data in series_data.items()
+        if data.get("cycles") and style_store.get(key, {}).get("visible", True)
+    ]
+    cycle_keys = [option["value"] for option in cycle_options]
+    selected_cycle_key = cycle_measurement if cycle_measurement in cycle_keys else (
+        cycle_keys[0] if cycle_keys else None
+    )
+    cycle_data = series_data.get(selected_cycle_key, {}) if selected_cycle_key else {}
+    available_cycles = sorted({entry["cycle"] for entry in cycle_data.get("current_density", [])})
+    current_cycle_options = [{"label": f"Cycle {number}", "value": number} for number in available_cycles]
+    selected_current_cycle = current_cycle if current_cycle in available_cycles else (available_cycles[0] if available_cycles else None)
+    cycle_colors = palette
+    for cycle_index, cycle in enumerate(cycle_data.get("cycles", [])):
+        cycle_color = cycle_colors[cycle_index % len(cycle_colors)]
+        cycle_label = f"Cycle {cycle['cycle']}"
+        cycle_icr_fig.add_trace(
+            go.Scatter(
+                x=cycle["pressure"],
+                y=cycle["icr_mean"],
+                mode="lines+markers",
+                name=cycle_label,
+                line=dict(color=cycle_color, width=2),
+                marker=dict(color=cycle_color),
+            )
+        )
+        if use_needle and "tpr_mean" in cycle:
+            cycle_tpr_fig.add_trace(
+                go.Scatter(
+                    x=cycle["pressure"],
+                    y=cycle["tpr_mean"],
+                    mode="lines+markers",
+                    name=cycle_label,
+                    line=dict(color=cycle_color, width=2),
+                    marker=dict(color=cycle_color),
+                )
+            )
+    density_colors = [option["value"] for option in COLOR_SCHEMES["plotly_bold"]]
+    current_series = [entry for entry in cycle_data.get("current_density", []) if entry["cycle"] == selected_current_cycle]
+    for density_index, density in enumerate(current_series):
+        density_color = density_colors[density_index % len(density_colors)]
+        density_label = f"{density['current']:g} mA"
+        current_density_fig.add_trace(
+            go.Scatter(
+                x=density["pressure"],
+                y=density["icr_mean"],
+                mode="lines+markers",
+                name=density_label,
+                line=dict(color=density_color, width=2),
+                marker=dict(color=density_color),
+            )
+        )
+    available_pressures = sorted({
+        float(pressure)
+        for data in series_data.values()
+        for pressure in data.get("p_rounded", [])
+    } | {
+        float(pressure)
+        for data in gdl_data.values()
+        for pressure in data.get("before_pressure", []) + data.get("after_pressure", [])
+    })
+    pressure_options = [
+        {"label": f"{pressure:g} bar", "value": pressure}
+        for pressure in available_pressures
+    ] or [{"label": "10 bar", "value": 10}]
+    ordered_keys = []
+    for key in series_order_store:
+        if str(key).startswith("__sep__") or key in series_keys:
+            ordered_keys.append(key)
+    for key in series_keys:
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+    series_order_store = ordered_keys
+    series_idx = 0
+    used_names = {str(style.get("name", "")) for style in style_store.values()}
+    next_default_name = 1
+    bar_tickvals = []
+    bar_ticktext = []
+
+    for key in ordered_keys:
+        if str(key).startswith("__sep__"):
+            sep_label = f"sep-{key}"
+            bar_tickvals.append(sep_label)
+            bar_ticktext.append("")
+            controls.append(
+                html.Div(
+                    [
+                        html.Div("Separator", style={"fontWeight": "bold"}),
+                        html.Div(
+                            [
+                                html.Button(
+                                    "▲",
+                                    id={"type": "icr_series_move", "direction": "up", "key": key},
+                                    n_clicks=0,
+                                    title="Move up",
+                                    style={"width": "28px"},
+                                ),
+                                html.Button(
+                                    "▼",
+                                    id={"type": "icr_series_move", "direction": "down", "key": key},
+                                    n_clicks=0,
+                                    title="Move down",
+                                    style={"width": "28px"},
+                                ),
+                            ],
+                            style={"display": "flex", "flexDirection": "column", "gap": "4px"},
+                        ),
+                    ],
+                    style={
+                        "display": "flex",
+                        "gap": "12px",
+                        "alignItems": "center",
+                        "padding": "10px",
+                        "marginBottom": "10px",
+                        "border": "1px dashed #bbb",
+                        "borderRadius": "6px",
+                        "background": "#f2f2f2",
+                    },
+                )
+            )
+            bar_fig.add_trace(
+                go.Bar(
+                    x=[sep_label],
+                    y=[0],
+                    showlegend=False,
+                    marker=dict(color="rgba(0,0,0,0)"),
+                    hoverinfo="skip",
+                )
+            )
+            if use_needle:
+                needle_bar_fig.add_trace(
+                    go.Bar(
+                        x=[sep_label],
+                        y=[0],
+                        showlegend=False,
+                        marker=dict(color="rgba(0,0,0,0)"),
+                        hoverinfo="skip",
+                    )
+                )
+                needle_pressure_bar_fig.add_trace(
+                    go.Bar(
+                        x=[sep_label],
+                        y=[0],
+                        showlegend=False,
+                        marker=dict(color="rgba(0,0,0,0)"),
+                        hoverinfo="skip",
+                    )
+                )
+            continue
+
+        data = series_data.get(key)
+        if not data:
+            continue
+        group = data["group"]
+        filename = data["filename"]
+
+        if key not in style_store:
+            while f"{next_default_name:02d}" in used_names:
+                next_default_name += 1
+            default_name = f"{next_default_name:02d}"
+            used_names.add(default_name)
+            next_default_name += 1
+            style_store[key] = {
+                "name": default_name,
+                "color": palette[series_idx % len(palette)],
+                "dash": "solid",
+                "width": 2,
+                "opacity": 1.0,
+                "show_error": True,
+                "icr_bar_pattern": "",
+            }
+        series_idx += 1
+
+        styles = style_store[key]
+        styles["opacity"] = nearest_opacity(styles.get("opacity", 1.0))
+        background = group_colors.get(group, "#fafafa")
+        label = styles.get("name") or filename
+
+        group_data = (uploads_store or {}).get(group, {}) or {}
+        gdl_names = " → ".join(
+            name for name in (
+                (group_data.get("gdl_before") or {}).get("filename"),
+                (group_data.get("gdl_after") or {}).get("filename"),
+            ) if name
+        ) or "n/a"
+        area = data.get("measurement_area_cm2")
+
+        controls.append(
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            swatch(background),
+                            html.Span(f" {filename}"),
+                            html.Span(
+                                f" (GDL correction: {gdl_names})",
+                                style={"fontWeight": "normal", "fontSize": "12px"},
+                            ),
+                            html.Span(
+                                f" [measurement area: {area:.2f} cm²]"
+                                if area is not None
+                                else " [measurement area: n/a]",
+                                style={"fontWeight": "normal", "fontSize": "12px"},
+                            ),
+                        ],
+                        style={"fontWeight": "bold", "marginBottom": "6px", "display": "flex", "gap": "6px", "alignItems": "center", "flexWrap": "wrap"},
+                    ),
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    dcc.Checklist(
+                                        id={"type": "icr_series_visible", "key": key},
+                                        options=[{"label": "Plot meas.", "value": "show"}],
+                                        value=["show"] if styles.get("visible", True) else [],
+                                    ),
+                                    dcc.Checklist(
+                                        id={"type": "icr_series_error", "key": key},
+                                        options=[{"label": "Plot err.", "value": "show"}],
+                                        value=["show"] if styles.get("show_error") else [],
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column", "gap": "4px", "backgroundColor": "rgba(0, 0, 0, 0.06)", "padding": "6px 10px", "borderRadius": "5px"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Name"),
+                                    dcc.Input(
+                                        id={"type": "icr_series_name", "key": key},
+                                        type="text",
+                                        value=styles["name"],
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Cycles for ICR / TPR"),
+                                    dcc.Dropdown(
+                                        id={"type": "icr_series_cycles", "key": key},
+                                        options=[{"label": f"Cycle {v}", "value": v} for v in data["available_cycles"]],
+                                        value=styles.get("selected_cycles", data["available_cycles"]),
+                                        multi=True,
+                                        style={"minWidth": "180px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Currents for analysis"),
+                                    dcc.Dropdown(
+                                        id={"type": "icr_series_currents", "key": key},
+                                        options=[{"label": f"{v} mA", "value": v} for v in data["available_currents"]],
+                                        value=styles.get("selected_currents", data["available_currents"]),
+                                        multi=True,
+                                        style={"minWidth": "180px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Button(
+                                        "▲",
+                                        id={"type": "icr_series_move", "direction": "up", "key": key},
+                                        n_clicks=0,
+                                        title="Move up",
+                                        style={"width": "28px"},
+                                    ),
+                                    html.Button(
+                                        "▼",
+                                        id={"type": "icr_series_move", "direction": "down", "key": key},
+                                        n_clicks=0,
+                                        title="Move down",
+                                        style={"width": "28px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column", "gap": "4px"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Color"),
+                                    dcc.Dropdown(
+                                        id={"type": "icr_series_color", "key": key},
+                                        options=color_options,
+                                        value=styles["color"],
+                                        clearable=False,
+                                        style={"minWidth": "140px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Line style"),
+                                    dcc.Dropdown(
+                                        id={"type": "icr_series_dash", "key": key},
+                                        options=DASH_OPTIONS,
+                                        value=styles["dash"],
+                                        clearable=False,
+                                        style={"minWidth": "120px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Line width"),
+                                    dcc.Input(
+                                        id={"type": "icr_series_width", "key": key},
+                                        type="number",
+                                        min=1,
+                                        max=10,
+                                        step=1,
+                                        value=styles["width"],
+                                        style={"width": "90px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Opacity"),
+                                    dcc.Dropdown(
+                                        id={"type": "icr_series_opacity", "key": key},
+                                        options=OPACITY_OPTIONS,
+                                        value=styles.get("opacity", 1.0),
+                                        clearable=False,
+                                        style={"minWidth": "120px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("Bar-Pattern"),
+                                    dcc.Dropdown(
+                                        id={"type": "icr_bar_pattern", "key": key},
+                                        options=BAR_PATTERN_OPTIONS,
+                                        value=styles.get("icr_bar_pattern", ""),
+                                        clearable=False,
+                                        style={"minWidth": "140px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                        ],
+                        style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "end"},
+                    ),
+                ],
+                className="icr-series-card",
+                style={
+                    "padding": "10px",
+                    "marginBottom": "10px",
+                    "border": "1px solid #ddd",
+                    "borderRadius": "6px",
+                    "background": background,
+                },
+            )
+        )
+
+        if not styles.get("visible", True):
+            continue
+        bar_tickvals.append(label)
+        bar_ticktext.append(label)
+        show_error = styles.get("show_error", False)
+        error_y = dict(type="data", array=data["std"], visible=True) if show_error else None
+
+        fig.add_trace(
+            go.Scatter(
+                x=data["p_rounded"],
+                y=data["mean"],
+                mode="lines+markers",
+                name=label,
+                line=dict(
+                    color=styles.get("color", "black"),
+                    dash=styles.get("dash", "solid"),
+                    width=styles.get("width", 2),
+                ),
+                opacity=styles.get("opacity", 1.0),
+                error_y=error_y,
+            )
+        )
+
+        if use_needle and data.get("needle_mean"):
+            needle_error_y = (
+                dict(type="data", array=data["needle_std"], visible=True)
+                if show_error and data.get("needle_std") is not None
+                else None
+            )
+            needle_line_fig.add_trace(
+                go.Scatter(
+                    x=data["p_rounded"],
+                    y=data["needle_mean"],
+                    mode="lines+markers",
+                    name=label,
+                    line=dict(
+                        color=styles.get("color", "black"),
+                        dash=styles.get("dash", "solid"),
+                        width=styles.get("width", 2),
+                    ),
+                    opacity=styles.get("opacity", 1.0),
+                    error_y=needle_error_y,
+                )
+            )
+
+        label = styles.get("name") or filename
+        bar_color = styles.get("color", "black")
+        bar_pattern = styles.get("icr_bar_pattern", "")
+        bar_opacity = styles.get("opacity", 1.0)
+
+        if bar_pressure in data["p_rounded"]:
+            idx_pressure = data["p_rounded"].index(bar_pressure)
+            bar_fig.add_trace(
+                go.Bar(
+                    x=[label],
+                    y=[data["mean"][idx_pressure]],
+                    name=label,
+                    marker=dict(color=bar_color, pattern=dict(shape=bar_pattern)),
+                    opacity=bar_opacity,
+                    error_y=dict(type="data", array=[data["std"][idx_pressure]], visible=show_error),
+                )
+            )
+        if use_needle and data.get("needle_overall_mean") is not None:
+            needle_bar_fig.add_trace(
+                go.Bar(
+                    x=[label],
+                    y=[data["needle_overall_mean"]],
+                    name=label,
+                    marker=dict(color=bar_color, pattern=dict(shape=bar_pattern)),
+                    opacity=bar_opacity,
+                    error_y=dict(
+                        type="data",
+                        array=[data["needle_overall_std"]],
+                        visible=show_error,
+                    ),
+                )
+            )
+        if use_needle and bar_pressure in data["p_rounded"]:
+            idx_pressure = data["p_rounded"].index(bar_pressure)
+            needle_pressure_bar_fig.add_trace(
+                go.Bar(
+                    x=[label],
+                    y=[data["needle_mean"][idx_pressure]],
+                    name=label,
+                    marker=dict(color=bar_color, pattern=dict(shape=bar_pattern)),
+                    opacity=bar_opacity,
+                    error_y=dict(
+                        type="data",
+                        array=[data["needle_std"][idx_pressure]],
+                        visible=show_error,
+                    ),
+                )
+            )
+
+        if show_average_points and data.get("average_members"):
+            for chart, field, pressure_specific in (
+                (bar_fig, "mean", True),
+                (needle_bar_fig, "needle_overall_mean", False),
+                (needle_pressure_bar_fig, "needle_mean", True),
+            ):
+                if chart is not bar_fig and not use_needle:
+                    continue
+                points = []
+                for member in data["average_members"]:
+                    if pressure_specific:
+                        if bar_pressure not in member["p_rounded"]:
+                            continue
+                        idx = member["p_rounded"].index(bar_pressure)
+                        values = member.get(field, [])
+                        value = values[idx] if idx < len(values) else None
+                    else:
+                        value = member.get(field)
+                    if value is not None and pd.notna(value):
+                        points.append((member["filename"], value))
+                if points:
+                    center = len(bar_tickvals) - 1
+                    offsets = [0] if len(points) == 1 else [0.5 * (i / (len(points) - 1) - 0.5) for i in range(len(points))]
+                    chart.add_trace(go.Scatter(
+                        x=[center + offset for offset in offsets],
+                        y=[point[1] for point in points],
+                        text=[point[0] for point in points],
+                        mode="markers", showlegend=False,
+                        marker=dict(size=10, color="#263746", line=dict(color="white", width=1.5)),
+                        hovertemplate="%{text}<br>%{y:.3g}<extra></extra>",
+                    ))
+
+    if show_average_points and bar_tickvals:
+        for chart in (bar_fig, needle_bar_fig, needle_pressure_bar_fig):
+            chart.update_traces(offsetgroup="measurements", selector=dict(type="bar"))
+            chart.update_xaxes(type="category", categoryorder="array", categoryarray=bar_tickvals)
+
+    gdl_bar_tickvals = []
+    gdl_bar_ticktext = []
+    for group_idx, (group, data) in enumerate(gdl_data.items()):
+        gdl_line_fig.add_trace(
+            go.Scatter(
+                x=data["before_pressure"],
+                y=data["before_mean"],
+                mode="lines+markers",
+                name="BoT",
+                legendgroup="BoT",
+                showlegend=group_idx == 0,
+                line=dict(color="black", dash="solid"),
+                opacity=1.0,
+                error_y=dict(type="data", array=data["before_std"], visible=True),
+            )
+        )
+        gdl_line_fig.add_trace(
+            go.Scatter(
+                x=data["after_pressure"],
+                y=data["after_mean"],
+                mode="lines+markers",
+                name="EoT",
+                legendgroup="EoT",
+                showlegend=group_idx == 0,
+                line=dict(color="black", dash="dash"),
+                opacity=0.5,
+                error_y=dict(type="data", array=data["after_std"], visible=True),
+            )
+        )
+        gdl_bar_tickvals.append(group)
+        gdl_bar_ticktext.append(group)
+        if bar_pressure in data["before_pressure"]:
+            idx_before = data["before_pressure"].index(bar_pressure)
+            gdl_bar_fig.add_trace(
+                go.Bar(
+                    x=[group],
+                    y=[data["before_mean"][idx_before]],
+                    name="BoT",
+                    legendgroup="BoT",
+                    showlegend=group_idx == 0,
+                    marker=dict(color="black"),
+                    opacity=1.0,
+                    error_y=dict(type="data", array=[data["before_std"][idx_before]], visible=True),
+                )
+            )
+        if bar_pressure in data["after_pressure"]:
+            idx_after = data["after_pressure"].index(bar_pressure)
+            gdl_bar_fig.add_trace(
+                go.Bar(
+                    x=[group],
+                    y=[data["after_mean"][idx_after]],
+                    name="EoT",
+                    legendgroup="EoT",
+                    showlegend=group_idx == 0,
+                    marker=dict(color="black", pattern=dict(shape="/")),
+                    opacity=0.5,
+                    error_y=dict(type="data", array=[data["after_std"][idx_after]], visible=True),
+                )
+            )
+
+    bar_charts = (bar_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_bar_fig)
+    if show_bar_labels:
+        for chart in bar_charts:
+            for trace in chart.data:
+                if not isinstance(trace, go.Bar) or not trace.y or trace.y[0] == 0:
+                    continue
+                value = float(trace.y[0])
+                color = trace.marker.color if trace.marker and trace.marker.color else "black"
+                error = None
+                if trace.error_y and trace.error_y.array:
+                    error = trace.error_y.array[0]
+                error_text = f"±{float(error):.3g}" if error is not None and pd.notna(error) else "±n/a"
+                trace.text = [f"{value:.3g}<br>({error_text})"]
+                trace.textposition = "inside"
+                trace.insidetextanchor = "middle"
+                trace.textfont = dict(color=bar_label_color(color), size=16)
+                if False and error is not None and pd.notna(error):
+                    chart.add_annotation(
+                        x=trace.x[0],
+                        y=value + abs(float(error)),
+                        text=f"±{float(error):.3g}",
+                        showarrow=False,
+                        font=dict(color="black", size=10),
+                    )
+
+    gdl_line_fig.update_layout(
+        title=dict(text="GDL Resistance", x=0.5),
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        yaxis=dict(title="GDL [mOhm]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=True,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    gdl_line_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+    gdl_line_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+    gdl_bar_fig.update_layout(
+        title=dict(text=f"GDL Resistance @ {bar_pressure:g} bar", x=0.5),
+        xaxis=dict(title="measurement", linecolor="black", mirror=True),
+        yaxis=dict(title="GDL [mOhm]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=True,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=bar_gap,
+        width=bar_width,
+        height=bar_height,
+    )
+    gdl_bar_fig.update_xaxes(showgrid=False)
+    if gdl_bar_tickvals:
+        gdl_bar_fig.update_xaxes(tickmode="array", tickvals=gdl_bar_tickvals, ticktext=gdl_bar_ticktext)
+    gdl_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    cycle_layout = dict(
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        legend=dict(
+            bordercolor="black",
+            borderwidth=1,
+            orientation="v",
+            yanchor="top",
+            y=legend_y,
+            xanchor=legend_xanchor,
+            x=legend_x,
+        ),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    cycle_icr_fig.update_layout(
+        title=dict(text="ICR by cycle", x=0.5),
+        yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
+        **cycle_layout,
+    )
+    cycle_tpr_fig.update_layout(
+        title=dict(text="TPR by cycle", x=0.5),
+        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        **cycle_layout,
+    )
+    current_density_fig.update_layout(
+        title=dict(text="ICR vs. Pressure by current", x=0.5),
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        yaxis=dict(title="ICR [mOhm*cm2]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=True,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    current_density_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+    current_density_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+    for chart in (cycle_icr_fig, cycle_tpr_fig):
+        chart.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+        chart.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    all_charts = (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig)
+    for chart in all_charts:
+        chart.update_xaxes(
+            showline=True,
+            linewidth=2,
+            mirror="allticks",
+            ticks="inside",
+            ticklen=6,
+            tickwidth=2,
+            title_font=dict(size=16),
+        )
+        chart.update_yaxes(
+            showline=True,
+            linewidth=2,
+            mirror="allticks",
+            ticks="inside",
+            ticklen=6,
+            tickwidth=2,
+            title_font=dict(size=16),
+        )
+
+    if not series_data:
+        fig.update_layout(
+            title=dict(text="ICR vs. Pressure", x=0.5),
+            xaxis=dict(title="pressure [bar]"),
+            yaxis=dict(title="ICR [mOhm*cm²]"),
+            width=line_width,
+            height=line_height,
+            showlegend=show_legend,
+        )
+        bar_fig.update_layout(
+            title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+            yaxis=dict(title="ICR [mOhm*cm²]"),
+            xaxis=dict(title="measurement"),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+            showlegend=show_legend,
+            plot_bgcolor="white",
+            bargap=bar_gap,
+            width=bar_width,
+            height=bar_height,
+        )
+        if bar_tickvals:
+            bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+        bar_fig.update_layout(
+            title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+            yaxis=dict(title="ICR [mOhm*cm²]"),
+            xaxis=dict(title="measurement"),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+            showlegend=show_legend,
+            plot_bgcolor="white",
+            bargap=bar_gap,
+            width=bar_width,
+            height=bar_height,
+        )
+        if bar_tickvals:
+            bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+        message = "Please add groups, GDL files, and measurements."
+        if errors:
+            message += " " + " | ".join(errors)
+        needle_bar_fig.update_layout(
+            title=dict(text="TPR", x=0.5),
+            yaxis=dict(title="TPR [mOhm*cm²]"),
+            xaxis=dict(title="measurement"),
+            width=bar_width,
+            height=bar_height,
+        )
+        needle_pressure_bar_fig.update_layout(
+            title=dict(text=f"TPR @ {bar_pressure:g} bar", x=0.5),
+            yaxis=dict(title="TPR [mOhm*cm²]"),
+            xaxis=dict(title="measurement"),
+            width=bar_width,
+            height=bar_height,
+        )
+        needle_line_fig.update_layout(
+            title=dict(text="TPR vs. Pressure", x=0.5),
+            xaxis=dict(title="pressure [bar]"),
+            yaxis=dict(title="TPR [mOhm*cm²]"),
+            showlegend=show_legend,
+            width=line_width,
+            height=line_height,
+        )
+        for chart in (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig):
+            chart.update_layout(title_font=dict(size=16, color="black"))
+            chart.update_xaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
+            chart.update_yaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
+        for chart in (bar_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_bar_fig):
+            chart.update_xaxes(ticks="", mirror=True)
+        if not show_titles:
+            for chart in (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig):
+                chart.update_layout(title=None, margin=dict(t=20))
+        if y_min is not None or y_max is not None:
+            for chart in (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig):
+                chart.update_yaxes(range=y_range)
+        return (
+            controls, style_store, series_order_store, fig, bar_fig, pressure_options,
+            needle_bar_fig, {"display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+            needle_pressure_bar_fig, {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+            gdl_line_fig, gdl_bar_fig, cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
+            {"display": "block" if use_needle else "none"}, message,
+            f"ICR @ {bar_pressure:g} bar",
+            f"TPR @ {bar_pressure:g} bar",
+            f"GDL Resistance @ {bar_pressure:g} bar",
+            needle_line_fig, {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+        )
+
+    fig.update_layout(
+        title=dict(text="ICR vs. Pressure", x=0.5),
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+    fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    bar_fig.update_layout(
+        title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+        yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
+        xaxis=dict(title="measurement", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=bar_gap,
+        width=bar_width,
+        height=bar_height,
+    )
+    bar_fig.update_xaxes(showgrid=False)
+    if bar_tickvals:
+        bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+    bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    bar_fig.update_layout(
+        title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+        yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
+        xaxis=dict(title="measurement", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=bar_gap,
+        width=bar_width,
+        height=bar_height,
+    )
+    bar_fig.update_xaxes(showgrid=False)
+    if bar_tickvals:
+        bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+        bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    needle_bar_fig.update_layout(
+        title=dict(text="TPR", x=0.5),
+        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        xaxis=dict(title="measurement", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=bar_gap,
+        width=bar_width,
+        height=bar_height,
+    )
+    needle_bar_fig.update_xaxes(showgrid=False)
+    if bar_tickvals:
+        needle_bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+    needle_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    needle_pressure_bar_fig.update_layout(
+        title=dict(text=f"TPR @ {bar_pressure:g} bar", x=0.5),
+        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        xaxis=dict(title="measurement", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=bar_gap,
+        width=bar_width,
+        height=bar_height,
+    )
+    needle_pressure_bar_fig.update_xaxes(showgrid=False)
+    if bar_tickvals:
+        needle_pressure_bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+    needle_pressure_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    needle_line_fig.update_layout(
+        title=dict(text="TPR vs. Pressure", x=0.5),
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    needle_line_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+    needle_line_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    for chart in (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig):
+        chart.update_layout(title_font=dict(size=16, color="black"))
+        chart.update_xaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
+        chart.update_yaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
+    for chart in (bar_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_bar_fig):
+        chart.update_xaxes(ticks="", mirror=True)
+    if not show_titles:
+        for chart in (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig):
+            chart.update_layout(title=None, margin=dict(t=20))
+    if y_min is not None or y_max is not None:
+        for chart in (fig, bar_fig, needle_line_fig, needle_bar_fig, needle_pressure_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, cycle_tpr_fig):
+            chart.update_yaxes(range=y_range)
+
+    message = " | ".join(errors) if errors else ""
+    return (
+        controls, style_store, series_order_store, fig, bar_fig, pressure_options,
+        needle_bar_fig, {"display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+        needle_pressure_bar_fig, {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+        gdl_line_fig, gdl_bar_fig, cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
+        {"display": "block" if use_needle else "none"}, message,
+        f"ICR @ {bar_pressure:g} bar",
+        f"TPR @ {bar_pressure:g} bar",
+        f"GDL Resistance @ {bar_pressure:g} bar",
+        needle_line_fig, {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+    )
