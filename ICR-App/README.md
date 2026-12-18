@@ -29,8 +29,12 @@ The app computes **GDL-corrected specific contact resistance** (ICR) by subtract
 - App title "ICR/TPR Analysis" and a **Dark mode** toggle (top right, persisted across sessions).
 
 ### Analysis Options
+Located directly above the plots (below Plot Options). All calculation inputs in one panel:
 - **TPR (Needle): yes / no** — enables the needle-based TPR analysis and all TPR plots (default: *no*).
-- **Thermal Correction: yes / no** — applies the thermal correction to the TPR values (default: *yes*).
+- **Thermal Correction: yes / no** — applies the thermal correction to the voltages used for ICR/TPR (default: *yes*).
+- **Bar pressure** — the pressure value extracted for the bar plots.
+- **Measurement area [cm²]** — override for the specific-resistance calculation.
+- **Fixed TPR [mΩ·cm²]** — only used when TPR (Needle) = no; ICR (and Total Resistance) are corrected by this value (÷2, same as the measured needle).
 
 ### Import
 Two ways to bring data in, side by side:
@@ -43,6 +47,8 @@ Two ways to bring data in, side by side:
    - **Measurements** — one or more ICR measurements
 3. **Clear all** removes all groups and uploads.
 
+The group cards (groups and their text filenames) are **hidden by default** to keep the app tidy. A summary line shows how many groups and measurements are loaded; click **Show imported measurements** to expand the cards and review or adjust the files, and **Hide imported measurements** to collapse them again. The expanded state persists across imports.
+
 **Right — Folder Import (Auto)**
 1. Enter a folder path accessible to the server, containing:
    ```
@@ -53,14 +59,14 @@ Two ways to bring data in, side by side:
 2. Click **Scan folder** — the app reads the timestamp range of every file and automatically pairs each measurement with the GDL file **before** and the GDL file **after** it in time.
 3. Select measurements (or **Select all**), then **Import selected measurements**. Each imported measurement becomes a group with its matched GDL files filled in automatically.
 
+After the import, only a short summary is shown (e.g. *"Imported 20 measurements"* — plus skipped/already-imported counts). The per-file feedback ("Imported … into group …: before → after") is **hidden by default**; click **Show import details** to review it, **Hide import details** to collapse it again.
+
 ### Average measurements
 Create an averaged series from several existing measurements: enter a name, pick the member measurements, and click **Create average**. Each measurement contributes equally at each pressure; error bars show the standard deviation between measurements.
 
 ### Plot Options
 - **Color scheme** and **Legend position**
-- **Bar pressure** — the pressure value extracted for the bar plots
 - **Y-axis** range (auto / manual Y min / Y max)
-- **Measurement area override** [cm²]
 - Line-plot preset and **Line plot (W × H)** size
 - Bar-plot preset, **bar spacing**, bar values/error display, and **Bar plot (W × H)** size
 - **Hide graph titles** (titles are shown as headers above the plots by default)
@@ -68,8 +74,16 @@ Create an averaged series from several existing measurements: enter a name, pick
 ### Trace Options
 Per-measurement styling cards. Each card shows `filename (GDL correction: before → after) [measurement area: xy cm²]` and lets you set **name, cycles used for ICR/TPR analysis, currents for the analysis, color, line style, line width, opacity, bar pattern**, and drag handles to reorder traces.
 
+### GDL Options (hidden by default)
+Directly below Trace Options, collapsed behind a **Show GDL Options** button (a summary line shows how many groups have GDL files). Unfold it to get per-group GDL cards — one card per group with both GDL files — showing the BoT/EoT filenames and letting you:
+- **Name** — rename the group; the new label is used in the GDL bar plot.
+- **Plot in GDL plots** — tick/untick to include or exclude the group from the GDL line and bar plots.
+- **BoT color / EoT color** — pick the colors of the GDL traces and bars per group.
+
+Click **Update Plot** to apply the changes.
+
 ### Cycle measurement (optional)
-Select a specific measurement to inspect its individual cycles: **ICR by cycle**, **ICR vs. Pressure by current**, and **TPR by cycle** plots, with cycle and current selection dropdowns.
+Select a specific measurement to inspect its individual cycles: **ICR by cycle**, **ICR by current**, and (needle mode) **TPR by current** sit side by side; **TPR by cycle** below them. Cycle and current selection dropdowns drive the plots.
 
 ## Output plots
 
@@ -77,11 +91,12 @@ Select a specific measurement to inspect its individual cycles: **ICR by cycle**
 |---|---|
 | **ICR vs. Pressure** | GDL-corrected specific ICR per measurement (line plot with error bars) |
 | **ICR @ X bar** | ICR at the selected bar pressure (bar chart) |
+| **Total Resistance** | Measured total resistance (voltage / current, specific in mΩ·cm²) vs. pressure (line plot) |
+| **Total Resistance @ X bar** | Total resistance at the selected bar pressure (bar chart) |
+| **TPR vs. Pressure** | Needle TPR vs. pressure (line plot, needle mode only) |
+| **TPR** | Overall TPR comparison (bar chart, needle mode only) |
 | **GDL Resistance** | GDL baseline resistance (line plot) |
 | **GDL Resistance @ X bar** | GDL resistance at the selected bar pressure (bar chart) |
-| **TPR vs. Pressure** | Needle TPR vs. pressure (line plot, needle mode only) |
-| **TPR @ X bar** | TPR at the selected bar pressure (bar chart, needle mode only) |
-| **TPR** | Overall TPR comparison (bar chart, needle mode only) |
 
 All graphs are editable in the browser and exportable as SVG via the Plotly modebar.
 
