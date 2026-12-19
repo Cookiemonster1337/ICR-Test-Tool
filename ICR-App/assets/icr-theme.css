@@ -1,3 +1,195 @@
+/*
+   ZBT-inspired application shell.  Charts retain their scientific Plotly styling,
+   while the surrounding workspace uses the clear blue, white and graphite rhythm
+   of zbt.de.
+*/
+:root {
+    --icr-blue: #005b9f;
+    --icr-blue-dark: #003f6f;
+    --icr-blue-soft: #eaf4f8;
+    --icr-ink: #102c45;
+    --icr-muted: #5e7181;
+    --icr-line: #d3e1e8;
+    --icr-surface: #ffffff;
+    --icr-page: #f4f8fa;
+}
+
+.icr-page {
+    background: var(--icr-page) !important;
+    color: var(--icr-ink);
+    min-height: 100vh;
+    padding: 32px clamp(20px, 4vw, 64px) 56px !important;
+    box-sizing: border-box;
+}
+
+.icr-page-header {
+    max-width: 1600px;
+    margin: 0 auto 28px !important;
+    padding: 0 0 20px;
+    border-bottom: 2px solid var(--icr-blue);
+}
+
+.icr-brand-kicker {
+    color: var(--icr-blue);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .14em;
+    line-height: 1.4;
+    margin-bottom: 5px;
+}
+
+.icr-page-header h3 {
+    color: var(--icr-ink);
+    font-size: clamp(25px, 3vw, 32px);
+    font-weight: 600;
+    letter-spacing: -.025em;
+    line-height: 1.1;
+}
+
+.icr-page-subtitle {
+    color: var(--icr-muted);
+    font-size: 14px;
+    margin-top: 7px;
+}
+
+.icr-page > .icr-analysis-panel,
+.icr-page > .icr-style-panel {
+    max-width: 1600px;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+
+.icr-analysis-panel,
+.icr-style-panel {
+    background: var(--icr-surface) !important;
+    border: 1px solid var(--icr-line) !important;
+    border-left: 4px solid var(--icr-blue) !important;
+    border-radius: 4px !important;
+    box-shadow: none !important;
+    padding: 20px 22px !important;
+}
+
+.icr-analysis-panel > div:first-child,
+.icr-style-panel h4 {
+    color: var(--icr-ink);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+}
+
+.icr-panel-divider { background-color: var(--icr-line) !important; }
+
+.icr-page label {
+    color: var(--icr-ink);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.icr-page input:not([type="checkbox"]):not([type="radio"]),
+.icr-page .Select-control {
+    border: 1px solid #b9cbd5 !important;
+    border-radius: 3px !important;
+    box-shadow: none !important;
+    color: var(--icr-ink);
+    min-height: 36px;
+}
+
+.icr-page input:not([type="checkbox"]):not([type="radio"]):focus,
+.icr-page .is-focused:not(.is-open) > .Select-control {
+    border-color: var(--icr-blue) !important;
+    box-shadow: 0 0 0 2px rgba(0, 91, 159, .14) !important;
+}
+
+.icr-page button {
+    background: #fff;
+    border: 1px solid #a9bec9;
+    border-radius: 3px;
+    color: var(--icr-blue-dark);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 36px;
+    padding: 7px 13px;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+
+.icr-page button:hover {
+    background: var(--icr-blue-soft);
+    border-color: var(--icr-blue);
+}
+
+.icr-page button:focus-visible,
+.icr-page a:focus-visible {
+    outline: 2px solid var(--icr-blue);
+    outline-offset: 2px;
+}
+
+.icr-page #icr_clear_all_btn {
+    border-color: #caa7a7;
+    color: #8a3030;
+}
+
+.icr-page #icr_clear_all_btn:hover { background: #fff4f4; }
+
+.icr-page .dash-upload {
+    background: #f8fbfc;
+    border-color: #9ebdcc !important;
+    border-radius: 3px !important;
+    color: var(--icr-muted);
+}
+
+.icr-page .dash-upload:hover {
+    background: var(--icr-blue-soft);
+    border-color: var(--icr-blue) !important;
+}
+
+.icr-page .dash-upload a,
+.icr-page a { color: var(--icr-blue); }
+
+.icr-page .icr-group-card,
+.icr-page .icr-series-card {
+    background: var(--icr-surface) !important;
+    border: 1px solid var(--icr-line);
+    border-top: 3px solid var(--icr-blue);
+    border-radius: 3px !important;
+    box-shadow: none !important;
+    padding: 15px !important;
+}
+
+.icr-page .icr-group-card {
+    margin: 0 12px 12px 0 !important;
+    min-width: 300px !important;
+}
+
+.icr-plot-header {
+    color: var(--icr-ink);
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+    margin-bottom: 10px;
+    text-align: left;
+    width: 100%;
+}
+
+.icr-update-button {
+    background-color: var(--icr-blue) !important;
+    border: 1px solid var(--icr-blue) !important;
+    border-radius: 3px !important;
+    box-shadow: none !important;
+    color: #fff !important;
+    font-size: 15px !important;
+    padding: 10px 24px !important;
+}
+
+.icr-update-button:hover { background-color: var(--icr-blue-dark) !important; }
+
+/* Keep the responsive chart grid aligned with the content column. */
+.icr-page > div[style*="flexWrap"] {
+    max-width: 1600px;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+
 /* Interface colors only: Plotly graphs retain their own background and styling. */
 body:has(.icr-page.icr-dark) {
     background: #171b22;
@@ -147,3 +339,52 @@ body:has(.icr-page.icr-dark) .app-topbar p {
 
 .icr-dark .Select-option.is-focused { background-color: #46566b !important; }
 .icr-dark .Select-option.is-selected { background-color: #53677f !important; }
+
+/* The optional dark workspace keeps the same ZBT-blue hierarchy. */
+body:has(.icr-page.icr-dark) { background: #0b2033; }
+
+.icr-page.icr-dark {
+    background: #0b2033 !important;
+    color: #e8f1f5;
+}
+
+.icr-dark .icr-page-header { border-bottom-color: #35a8d8; }
+.icr-dark .icr-brand-kicker { color: #69c6e9; }
+.icr-dark .icr-page-header h3,
+.icr-dark .icr-analysis-panel > div:first-child,
+.icr-dark .icr-style-panel h4,
+.icr-dark .icr-page label,
+.icr-dark .icr-plot-header { color: #f1f7fa !important; }
+.icr-dark .icr-page-subtitle { color: #b9cad3; }
+
+.icr-dark .icr-analysis-panel,
+.icr-dark .icr-style-panel,
+.icr-dark .icr-group-card,
+.icr-dark .icr-series-card {
+    background: #102e45 !important;
+    border-color: #31536b !important;
+    border-left-color: #35a8d8 !important;
+}
+
+.icr-dark .icr-group-card,
+.icr-dark .icr-series-card { border-top-color: #35a8d8 !important; }
+.icr-dark .icr-panel-divider { background-color: #31536b !important; }
+
+.icr-dark input:not([type="checkbox"]):not([type="radio"]),
+.icr-dark button,
+.icr-dark .Select-control,
+.icr-dark .Select-menu-outer,
+.icr-dark .Select-menu,
+.icr-dark .Select-option,
+.icr-dark .Select-multi-value-wrapper,
+.icr-dark .Select-input > input {
+    background-color: #163a53 !important;
+    border-color: #45677d !important;
+    color: #edf6fa !important;
+}
+
+.icr-dark button:hover,
+.icr-dark .dash-upload:hover { background-color: #1b4b68 !important; }
+.icr-dark .dash-upload { background-color: #14334a; border-color: #45677d !important; }
+.icr-dark .icr-update-button { background-color: #0079b5 !important; border-color: #0079b5 !important; }
+.icr-dark .icr-update-button:hover { background-color: #00659a !important; }

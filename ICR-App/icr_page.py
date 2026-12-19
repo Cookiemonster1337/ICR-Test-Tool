@@ -772,7 +772,13 @@ def layout():
         [
             html.Div(
                 [
-                    html.H3("ICR/TPR Analysis", style={"margin": 0}),
+                    html.Div(
+                        [
+                            html.Div("ZBT  /  TEST & ANALYSIS", className="icr-brand-kicker"),
+                            html.H3("ICR / TPR analysis", style={"margin": 0}),
+                            html.Div("Import data, configure the evaluation and compare results.", className="icr-page-subtitle"),
+                        ]
+                    ),
                     dcc.Checklist(
                         id="icr_dark_mode",
                         options=[{"label": "Dark mode", "value": "dark"}],
