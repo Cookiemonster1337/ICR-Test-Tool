@@ -325,6 +325,8 @@ def compute_measurement_summary(
     selected_cycles=None,
     selected_currents=None,
     fixed_tpr: float = 0.0,
+    fixed_tpr_enabled: bool = True,
+    account_gdl: bool = False,
 ) -> pd.DataFrame:
     total_col, needle_col = get_voltage_columns(thermo_correction, use_needle)
     required_columns = REQUIRED_COLUMNS | {total_col}
@@ -346,21 +348,34 @@ def compute_measurement_summary(
         df_data = df_data[df_data["current_rounded_mA"].isin(selected_currents)]
     if use_needle:
         df_data = df_data.merge(gdl_avg, on=["p_rounded"], how="left")
-        df_data["U_diff"] = df_data[total_col] - df_data[needle_col]
+        if fixed_tpr_enabled:
+            # Fixed TPR replaces the measured needle for the ICR correction:
+            # no needle voltage is subtracted here, the fixed value is applied
+            # below as a ÷2 correction (same effect as the measured needle).
+            df_data["U_diff"] = df_data[total_col]
+        else:
+            df_data["U_diff"] = df_data[total_col] - df_data[needle_col]
         df_data["Rges"] = (df_data["U_diff"] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
     else:
         df_data["i_rounded"] = df_data["I_act/ mA"].round()
         df_data = df_data.merge(gdl_avg, on=["p_rounded", "i_rounded"], how="left")
         df_data["Rges"] = (df_data[total_col] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
     df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * df_data["measuring area / cm2"] * 1000
-    if not use_needle and fixed_tpr:
+    if fixed_tpr_enabled and fixed_tpr:
         # Fixed-TPR correction: same effect as the measured needle (R_needle is
         # subtracted from the stack resistance, so ICR drops by TPR/2).
         df_data["R_contact [mOhm*cm2]"] = df_data["R_contact [mOhm*cm2]"] - fixed_tpr / 2
     # Total measured resistance (voltage / current), same specific units as the
     # ICR and TPR plots; corrected by the fixed TPR like the ICR values.
-    df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * measurement_area * 1000
-    if not use_needle and fixed_tpr:
+    # With account_gdl, the GDL average resistance is subtracted from the
+    # measured stack resistance first (same subtraction as the ICR values).
+    if account_gdl:
+        df_data["R_total [mOhm*cm2]"] = (
+            df_data[total_col] / df_data["I_act/ mA"] - df_data["R_ges_avg"]
+        ) * measurement_area * 1000
+    else:
+        df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * measurement_area * 1000
+    if fixed_tpr_enabled and fixed_tpr:
         df_data["R_total [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - fixed_tpr / 2
     df_data["current_rounded_mA"] = df_data["I_act/ mA"].round(-3)
     if use_needle:
@@ -580,6 +595,8 @@ def collect_measurements(
     thermo_correction: bool = True,
     series_styles=None,
     fixed_tpr: float = 0.0,
+    fixed_tpr_enabled: bool = True,
+    account_gdl: bool = False,
 ) -> Tuple[Dict[str, dict], Dict[str, dict], List[str]]:
     uploads_store = uploads_store or {}
     series_data: Dict[str, dict] = {}
@@ -634,6 +651,8 @@ def collect_measurements(
                     selected_cycles=(series_styles or {}).get(key, {}).get("selected_cycles"),
                     selected_currents=(series_styles or {}).get(key, {}).get("selected_currents"),
                     fixed_tpr=fixed_tpr,
+                    fixed_tpr_enabled=fixed_tpr_enabled,
+                    account_gdl=account_gdl,
                 )
                 cycle_summary = summary.attrs.get("cycle_summary", pd.DataFrame())
                 current_density_summary = summary.attrs.get("current_density_summary", pd.DataFrame())
@@ -1242,9 +1261,6 @@ def layout():
                     ],
                     style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "end"},
                 ),
-                html.Div(style={"height": "8px"}),
-                html.Button("Update Plot", id="icr_update_button", n_clicks=0),
-                html.Div(id="icr_status_message", style={"marginTop": "8px", "color": "#444"}),
             ],
             style={"marginBottom": "0"},
         ),
@@ -1324,20 +1340,39 @@ def layout():
                             html.Div(
                                 [
                                     html.Label("Fixed TPR [mΩ·cm²]"),
-                                    dcc.Input(
-                                        id="icr_fixed_tpr",
-                                        type="number",
-                                        value=0,
-                                        min=0,
-                                        step=0.1,
-                                        style={"width": "120px"},
-                                    ),
                                     html.Div(
-                                        "Only used when TPR (Needle) = no. ICR is corrected by this value (÷2, same as the measured needle).",
-                                        style={"fontSize": "11px", "color": "#444", "marginTop": "2px", "maxWidth": "170px"},
+                                        [
+                                            dcc.Checklist(
+                                                id="icr_fixed_tpr_enabled",
+                                                options=[{"label": "on", "value": "on"}],
+                                                value=["on"],
+                                                inputStyle={"accentColor": "#5fae5f", "marginRight": "4px"},
+                                                labelStyle={"fontSize": "12px"},
+                                            ),
+                                            dcc.Input(
+                                                id="icr_fixed_tpr",
+                                                type="number",
+                                                value=0,
+                                                min=0,
+                                                step=0.1,
+                                                style={"width": "110px"},
+                                            ),
+                                        ],
+                                        style={"display": "flex", "gap": "8px", "alignItems": "center"},
                                     ),
                                 ],
                                 style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                dcc.Checklist(
+                                    id="icr_total_gdl_correction",
+                                    options=[{"label": "Total-GDL", "value": "on"}],
+                                    value=[],
+                                    inputStyle={"accentColor": "#5fae5f", "marginRight": "6px"},
+                                    labelStyle={"fontWeight": "600"},
+                                    style={"display": "flex", "alignItems": "center", "height": "100%"},
+                                ),
+                                style={"display": "flex", "flexDirection": "column", "justifyContent": "center"},
                             ),
                         ],
                         style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "end"},
@@ -1353,12 +1388,24 @@ def layout():
                     "backgroundColor": "#f0f8f0",
                 },
             ),
+            html.Div(
+                [
+                    html.Button(
+                        "Update Plot",
+                        id="icr_update_button",
+                        n_clicks=0,
+                        className="icr-update-button",
+                    ),
+                    html.Div(id="icr_status_message", style={"marginTop": "10px", "color": "#444"}),
+                ],
+                style={"display": "flex", "flexDirection": "column", "alignItems": "flex-start", "marginBottom": "16px"},
+            ),
         # ICR row: line plot left, bar plot right
         html.Div(
             [
                 html.Div(
                     [
-                        html.Div("ICR vs. Pressure", className="icr-plot-header"),
+                        html.Div("ICR vs. Pressure", id="icr_line_plot_header", className="icr-plot-header"),
                         dcc.Graph(
                             id="icr_plot",
                             config={
@@ -1392,7 +1439,7 @@ def layout():
             [
                 html.Div(
                     [
-                        html.Div("Total Resistance", className="icr-plot-header"),
+                        html.Div("Total Resistance", id="icr_total_line_header", className="icr-plot-header"),
                         dcc.Graph(
                             id="icr_total_line_plot",
                             config={
@@ -1503,7 +1550,7 @@ def layout():
                             placeholder="Select a measurement",
                             style={"width": "420px", "marginBottom": "8px"},
                         ),
-                        html.Div("ICR by cycle", className="icr-plot-header"),
+                        html.Div("ICR by cycle", id="icr_cycle_icr_header", className="icr-plot-header"),
                         dcc.Graph(
                             id="icr_cycle_icr_plot",
                             config={
@@ -1526,7 +1573,7 @@ def layout():
                             placeholder="Select a cycle",
                             style={"width": "220px", "marginBottom": "8px"},
                         ),
-                        html.Div("ICR by current", className="icr-plot-header"),
+                        html.Div("ICR by current", id="icr_current_density_header", className="icr-plot-header"),
                         dcc.Graph(
                             id="icr_current_density_plot",
                             config={
@@ -1894,6 +1941,24 @@ def toggle_import_feedback(_clicks, style):
     collapsed = style.get("display") == "none"
     style["display"] = "block" if collapsed else "none"
     return style, ("Hide imported measurements" if collapsed else "Show imported measurements")
+
+
+@callback(
+    Output("icr_fixed_tpr_enabled", "value"),
+    Input("icr_calc_mode", "value"),
+)
+def sync_fixed_tpr_default(calc_mode):
+    # Fixed TPR is deactivated by default with TPR (Needle) = yes and
+    # activated by default with TPR (Needle) = no.
+    return [] if calc_mode == "needle" else ["on"]
+
+
+@callback(
+    Output("icr_fixed_tpr", "disabled"),
+    Input("icr_fixed_tpr_enabled", "value"),
+)
+def toggle_fixed_tpr_input(value):
+    return not value
 
 
 @callback(
@@ -2274,6 +2339,10 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     Output("icr_bar_plot_header", "children"),
     Output("icr_gdl_bar_header", "children"),
     Output("icr_total_bar_header", "children"),
+    Output("icr_total_line_header", "children"),
+    Output("icr_line_plot_header", "children"),
+    Output("icr_cycle_icr_header", "children"),
+    Output("icr_current_density_header", "children"),
     Output("icr_tpr_current_plot", "figure"),
     Output("icr_tpr_current_container", "style"),
     Input("icr_update_button", "n_clicks"),
@@ -2301,6 +2370,8 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     State("icr_y_max", "value"),
     State("icr_measurement_area", "value"),
     State("icr_fixed_tpr", "value"),
+    State("icr_fixed_tpr_enabled", "value"),
+    State("icr_total_gdl_correction", "value"),
     State("icr_line_width", "value"),
     State("icr_line_height", "value"),
     State("icr_bar_width", "value"),
@@ -2336,6 +2407,8 @@ def update_plot(
     y_max,
     measurement_area,
     fixed_tpr,
+    fixed_tpr_enabled,
+    total_gdl_correction,
     line_width,
     line_height,
     bar_width,
@@ -2367,6 +2440,14 @@ def update_plot(
     if measurement_area <= 0:
         measurement_area = DEFAULT_MEASUREMENT_AREA_CM2
     fixed_tpr = 0.0 if fixed_tpr is None else float(fixed_tpr)
+    fixed_tpr_enabled = bool(fixed_tpr_enabled)
+    account_gdl = bool(total_gdl_correction)
+    total_name = "Total (GDL corr.)" if account_gdl else "Total Resistance"
+    # A TPR correction is applied to the ICR values when the measured needle is
+    # used or a non-zero fixed TPR value is active.
+    fixed_tpr_applied = fixed_tpr_enabled and fixed_tpr != 0
+    tpr_correction_used = fixed_tpr_applied or (use_needle and not fixed_tpr_enabled)
+    icr_name = "ICR (TPR corr.)" if tpr_correction_used else "ICR"
     series_data, gdl_data, errors = collect_measurements(
         uploads_store or {},
         selected,
@@ -2375,6 +2456,8 @@ def update_plot(
         thermo_correction=thermo_correction,
         series_styles=style_store,
         fixed_tpr=fixed_tpr,
+        fixed_tpr_enabled=fixed_tpr_enabled,
+        account_gdl=account_gdl,
     )
     for average_name, members in (average_groups or {}).items():
         average_key = series_key("__averages__", average_name)
@@ -2383,6 +2466,7 @@ def update_plot(
             uploads_store or {}, {member: True for member in members}, use_needle=use_needle,
             measurement_area=measurement_area, thermo_correction=thermo_correction,
             series_styles=average_styles, fixed_tpr=fixed_tpr,
+            fixed_tpr_enabled=fixed_tpr_enabled, account_gdl=account_gdl,
         )
         missing = [member for member in members if member not in member_data]
         if missing:
@@ -3050,7 +3134,7 @@ def update_plot(
     gdl_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
     total_line_fig.update_layout(
-        title=dict(text="Total Resistance", x=0.5),
+        title=dict(text=total_name, x=0.5),
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
         yaxis=dict(title="Total R [mOhm*cm²]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3063,7 +3147,7 @@ def update_plot(
     total_line_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
     total_bar_fig.update_layout(
-        title=dict(text=f"Total Resistance @ {bar_pressure:g} bar", x=0.5),
+        title=dict(text=f"{total_name} @ {bar_pressure:g} bar", x=0.5),
         yaxis=dict(title="Total R [mOhm*cm²]", linecolor="black", mirror=True),
         xaxis=dict(title="measurement", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3096,7 +3180,7 @@ def update_plot(
         height=line_height,
     )
     cycle_icr_fig.update_layout(
-        title=dict(text="ICR by cycle", x=0.5),
+        title=dict(text=f"{icr_name} by cycle", x=0.5),
         yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
         **cycle_layout,
     )
@@ -3106,7 +3190,7 @@ def update_plot(
         **cycle_layout,
     )
     current_density_fig.update_layout(
-        title=dict(text="ICR by current", x=0.5),
+        title=dict(text=f"{icr_name} by current", x=0.5),
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
         yaxis=dict(title="ICR [mOhm*cm2]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3156,7 +3240,7 @@ def update_plot(
 
     if not series_data:
         fig.update_layout(
-            title=dict(text="ICR vs. Pressure", x=0.5),
+            title=dict(text=f"{icr_name} vs. Pressure", x=0.5),
             xaxis=dict(title="pressure [bar]"),
             yaxis=dict(title="ICR [mOhm*cm²]"),
             width=line_width,
@@ -3164,7 +3248,7 @@ def update_plot(
             showlegend=show_legend,
         )
         bar_fig.update_layout(
-            title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+            title=dict(text=f"{icr_name} @ {bar_pressure:g} bar", x=0.5),
             yaxis=dict(title="ICR [mOhm*cm²]"),
             xaxis=dict(title="measurement"),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3177,7 +3261,7 @@ def update_plot(
         if bar_tickvals:
             bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
         bar_fig.update_layout(
-            title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+            title=dict(text=f"{icr_name} @ {bar_pressure:g} bar", x=0.5),
             yaxis=dict(title="ICR [mOhm*cm²]"),
             xaxis=dict(title="measurement"),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3215,7 +3299,7 @@ def update_plot(
             height=line_height,
         )
         total_line_fig.update_layout(
-            title=dict(text="Total Resistance", x=0.5),
+            title=dict(text=total_name, x=0.5),
             xaxis=dict(title="pressure [bar]"),
             yaxis=dict(title="Total R [mOhm*cm²]"),
             showlegend=show_legend,
@@ -3223,7 +3307,7 @@ def update_plot(
             height=line_height,
         )
         total_bar_fig.update_layout(
-            title=dict(text=f"Total Resistance @ {bar_pressure:g} bar", x=0.5),
+            title=dict(text=f"{total_name} @ {bar_pressure:g} bar", x=0.5),
             yaxis=dict(title="Total R [mOhm*cm²]"),
             xaxis=dict(title="measurement"),
             width=bar_width,
@@ -3247,15 +3331,19 @@ def update_plot(
             gdl_line_fig, gdl_bar_fig, total_line_fig, total_bar_fig,
             cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
             {"display": "block" if use_needle else "none"}, message,
-            f"ICR @ {bar_pressure:g} bar",
+            f"{icr_name} @ {bar_pressure:g} bar",
             f"GDL Resistance @ {bar_pressure:g} bar",
-            f"Total Resistance @ {bar_pressure:g} bar",
+            f"{total_name} @ {bar_pressure:g} bar",
+            total_name,
+            f"{icr_name} vs. Pressure",
+            f"{icr_name} by cycle",
+            f"{icr_name} by current",
             tpr_current_fig,
             {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
         )
 
     fig.update_layout(
-        title=dict(text="ICR vs. Pressure", x=0.5),
+        title=dict(text=f"{icr_name} vs. Pressure", x=0.5),
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
         yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3268,7 +3356,7 @@ def update_plot(
     fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
     bar_fig.update_layout(
-        title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+        title=dict(text=f"{icr_name} @ {bar_pressure:g} bar", x=0.5),
         yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
         xaxis=dict(title="measurement", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3285,7 +3373,7 @@ def update_plot(
     bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
     bar_fig.update_layout(
-        title=dict(text=f"ICR @ {bar_pressure:g} bar", x=0.5),
+        title=dict(text=f"{icr_name} @ {bar_pressure:g} bar", x=0.5),
         yaxis=dict(title="ICR [mOhm*cm²]", linecolor="black", mirror=True),
         xaxis=dict(title="measurement", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
@@ -3351,9 +3439,13 @@ def update_plot(
         gdl_line_fig, gdl_bar_fig, total_line_fig, total_bar_fig,
         cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
         {"display": "block" if use_needle else "none"}, message,
-        f"ICR @ {bar_pressure:g} bar",
+        f"{icr_name} @ {bar_pressure:g} bar",
         f"GDL Resistance @ {bar_pressure:g} bar",
-        f"Total Resistance @ {bar_pressure:g} bar",
+        f"{total_name} @ {bar_pressure:g} bar",
+        total_name,
+        f"{icr_name} vs. Pressure",
+        f"{icr_name} by cycle",
+        f"{icr_name} by current",
         tpr_current_fig,
         {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
     )

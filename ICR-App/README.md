@@ -34,7 +34,8 @@ Located directly above the plots (below Plot Options). All calculation inputs in
 - **Thermal Correction: yes / no** — applies the thermal correction to the voltages used for ICR/TPR (default: *yes*).
 - **Bar pressure** — the pressure value extracted for the bar plots.
 - **Measurement area [cm²]** — override for the specific-resistance calculation.
-- **Fixed TPR [mΩ·cm²]** — only used when TPR (Needle) = no; ICR (and Total Resistance) are corrected by this value (÷2, same as the measured needle).
+- **Fixed TPR [mΩ·cm²]** — togglable via an *on* checkbox (the value input is disabled when off). TPR (Needle) = no: **on** by default — ICR (and Total Resistance) are corrected by this value ÷2. TPR (Needle) = yes: **off** by default; when switched on, the entered value **replaces the measured needle TPR** for the ICR correction (the needle voltage is no longer subtracted from the stack resistance; the fixed value is applied as ÷2 instead), while the TPR plots keep showing the measured needle values. The checkbox resets to its per-mode default whenever the TPR (Needle) mode is switched.
+- **Total-GDL** (checkbox, deselected by default) — subtracts the GDL average resistance from the Total Resistance values, i.e. `R_total = (U_total/I − R_gdl) · area`. Applies to both needle and no-needle modes; the Fixed TPR correction (if any) is applied on top. When enabled, the Total Resistance plots are labeled **Total (GDL corr.)** (headers and graph titles; the y-axis stays unchanged).
 
 ### Import
 Two ways to bring data in, side by side:
@@ -89,9 +90,9 @@ Select a specific measurement to inspect its individual cycles: **ICR by cycle**
 
 | Plot | Contents |
 |---|---|
-| **ICR vs. Pressure** | GDL-corrected specific ICR per measurement (line plot with error bars) |
+| **ICR vs. Pressure** | GDL-corrected specific ICR per measurement (line plot with error bars); labeled **ICR (TPR corr.)** when a TPR correction is applied |
 | **ICR @ X bar** | ICR at the selected bar pressure (bar chart) |
-| **Total Resistance** | Measured total resistance (voltage / current, specific in mΩ·cm²) vs. pressure (line plot) |
+| **Total Resistance** | Measured total resistance (voltage / current, specific in mΩ·cm²) vs. pressure (line plot); optionally GDL-corrected via the *Total-GDL* option, then labeled **Total (GDL corr.)** |
 | **Total Resistance @ X bar** | Total resistance at the selected bar pressure (bar chart) |
 | **TPR vs. Pressure** | Needle TPR vs. pressure (line plot, needle mode only) |
 | **TPR** | Overall TPR comparison (bar chart, needle mode only) |

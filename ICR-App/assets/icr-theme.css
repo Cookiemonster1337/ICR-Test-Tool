@@ -47,6 +47,33 @@ body:has(.icr-page.icr-dark) .app-topbar p {
     margin-bottom: 8px;
 }
 
+.icr-update-button {
+    font-size: 18px;
+    font-weight: 600;
+    padding: 12px 40px;
+    background-color: #4a90d9;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(23, 43, 77, 0.25);
+    transition: background-color 0.15s ease;
+}
+
+.icr-update-button:hover {
+    background-color: #3a7fc4;
+}
+
+.icr-dark .icr-update-button {
+    background-color: #4a90d9;
+    color: #ffffff;
+    border: none;
+}
+
+.icr-dark .icr-update-button:hover {
+    background-color: #5a9de2;
+}
+
 .icr-dark .icr-plot-header {
     color: #e6e9ef !important;
 }
