@@ -1,6 +1,6 @@
 # ICR/TPR Analysis App (Standalone)
 
-A standalone Dash app for analyzing **interconnect contact resistance (ICR)** and, optionally, **TPR with a needle** from fuel-cell measurement files. It is a self-contained version of the `/icr-plot` page of the main Corrosion-Data-Hub web app — same layout, same functionality — but **without any login or database required**.
+A standalone Dash app for analyzing **interconnect contact resistance (ICR)**, **through-plane resistance (TPR)** and, optionally, **bulk resistance measured with a needle** from fuel-cell measurement files. It is a self-contained version of the `/icr-plot` page of the main Corrosion-Data-Hub web app — same layout, same functionality — but **without any login or database required**.
 
 ## Starting the app
 
@@ -21,7 +21,7 @@ All input files are the measurement exports in the original instrument format:
 - For automatic folder import, files must additionally contain `date` and `time` columns (used to match measurements to GDL-correction files).
 - If a file has no `measuring area / cm2` value, the default of **4.15 cm²** is used.
 
-The app computes **GDL-corrected specific contact resistance** (ICR) by subtracting the gas-diffusion-layer baseline measured before and after each measurement. In needle mode it additionally computes **TPR** (two-pressure resistance) from the needle measurement, optionally with **thermal correction**.
+The app computes **GDL-corrected specific contact resistance** (ICR) by subtracting the gas-diffusion-layer baseline measured before and after each measurement. It also computes **TPR** (through-plane resistance = Total Resistance − GDL correction) and, in needle mode, the **Bulk Resistance** from the needle measurement, optionally with **thermal correction**.
 
 ## Dashboard overview
 
@@ -40,12 +40,11 @@ Projects are stored as `<name>.icrproject.json` files in `Documents/ICR-TPR Proj
 
 ### Analysis Options
 Located directly above the plots (below Plot Options). All calculation inputs in one panel:
-- **TPR (Needle): yes / no** — enables the needle-based TPR analysis and all TPR plots (default: *no*).
-- **Thermal Correction: yes / no** — applies the thermal correction to the voltages used for ICR/TPR (default: *yes*).
+- **Bulk Resistance (Needle): yes / no** — enables the needle-based bulk-resistance analysis and all Bulk Resistance plots (default: *no*).
+- **Thermal Correction: yes / no** — applies the thermal correction to the voltages used for ICR, TPR and Bulk Resistance (default: *yes*).
 - **Bar pressure** — the pressure value extracted for the bar plots.
 - **Measurement area [cm²]** — override for the specific-resistance calculation.
-- **Fixed TPR [mΩ·cm²]** — togglable via an *on* checkbox (the value input is disabled when off). TPR (Needle) = no: **on** by default — ICR (and Total Resistance) are corrected by this value ÷2. TPR (Needle) = yes: **off** by default; when switched on, the entered value **replaces the measured needle TPR** for the ICR correction (the needle voltage is no longer subtracted from the stack resistance; the fixed value is applied as ÷2 instead), while the TPR plots keep showing the measured needle values. The checkbox resets to its per-mode default whenever the TPR (Needle) mode is switched.
-- **Total-GDL** (checkbox, deselected by default) — subtracts the GDL average resistance from the Total Resistance values, i.e. `R_total = (U_total/I − R_gdl) · area`. Applies to both needle and no-needle modes; the Fixed TPR correction (if any) is applied on top. When enabled, the Total Resistance plots are labeled **Total (GDL corr.)** (headers and graph titles; the y-axis stays unchanged).
+- **Fixed Bulk Resistance [mΩ·cm²]** — togglable via an *on* checkbox (the value input is disabled when off). Bulk Resistance (Needle) = no: **on** by default — ICR, Total Resistance and TPR are corrected by this value ÷2. Bulk Resistance (Needle) = yes: **off** by default; when switched on, the entered value **replaces the measured needle bulk resistance** for the ICR correction (the needle voltage is no longer subtracted from the stack resistance; the fixed value is applied as ÷2 instead), while the Bulk Resistance plots keep showing the measured needle values. The checkbox resets to its per-mode default whenever the Bulk Resistance (Needle) mode is switched.
 
 ### Import
 Two ways to bring data in, side by side:
@@ -83,7 +82,7 @@ Create an averaged series from several existing measurements: enter a name, pick
 - **Hide graph titles** (titles are shown as headers above the plots by default)
 
 ### Trace Options
-Per-measurement styling cards. Each card shows `filename (GDL correction: before → after) [measurement area: xy cm²]` and lets you set **name, cycles used for ICR/TPR analysis, currents for the analysis, color, line style, line width, opacity, bar pattern**, and drag handles to reorder traces.
+Per-measurement styling cards. Each card shows `filename (GDL correction: before → after) [measurement area: xy cm²]` and lets you set **name, cycles used for the ICR / bulk-resistance analysis, currents for the analysis, color, line style, line width, opacity, bar pattern**, and drag handles to reorder traces.
 
 ### GDL Options (hidden by default)
 Directly below Trace Options, collapsed behind a **Show GDL Options** button (a summary line shows how many groups have GDL files). Unfold it to get per-group GDL cards — one card per group with both GDL files — showing the BoT/EoT filenames and letting you:
@@ -94,7 +93,7 @@ Directly below Trace Options, collapsed behind a **Show GDL Options** button (a 
 Click **Update Plot** to apply the changes.
 
 ### Cycle measurement (optional)
-Select a specific measurement to inspect its individual cycles: **ICR by cycle** and **ICR by current** sit side by side; in needle mode **TPR by cycle** and **TPR by current** form a second pair below them. Cycle and current selection dropdowns drive the plots.
+Select a specific measurement to inspect its individual cycles: **ICR by cycle** and **ICR by current** sit side by side; in needle mode **Bulk Resistance by cycle** and **Bulk Resistance by current** form a second pair below them. Cycle and current selection dropdowns drive the plots.
 
 ## Output plots
 
@@ -102,12 +101,14 @@ Plots are always shown in pairs (line plot | bar plot, *by cycle* | *by current*
 
 | Plot | Contents |
 |---|---|
-| **ICR vs. Pressure** | GDL-corrected specific ICR per measurement (line plot with error bars); labeled **ICR (TPR corr.)** when a TPR correction is applied |
+| **ICR vs. Pressure** | GDL-corrected specific ICR per measurement (line plot with error bars); labeled **ICR (bulk corr.)** when a bulk-resistance correction (needle or fixed value) is applied |
 | **ICR @ X bar** | ICR at the selected bar pressure (bar chart) |
-| **Total Resistance** | Measured total resistance (voltage / current, specific in mΩ·cm²) vs. pressure (line plot); optionally GDL-corrected via the *Total-GDL* option, then labeled **Total (GDL corr.)** |
+| **Total Resistance** | Measured total resistance (voltage / current, specific in mΩ·cm²) vs. pressure (line plot) |
 | **Total Resistance @ X bar** | Total resistance at the selected bar pressure (bar chart) |
-| **TPR vs. Pressure** | Needle TPR vs. pressure (line plot, needle mode only) |
-| **TPR** | Overall TPR comparison (bar chart, needle mode only) |
+| **TPR vs. Pressure** | Through-plane resistance = Total Resistance − GDL correction, `R_TPR = R_total − R_gdl · area` (line plot) |
+| **TPR @ X bar** | TPR at the selected bar pressure (bar chart) |
+| **Bulk Resistance vs. Pressure** | Needle bulk resistance vs. pressure (line plot, needle mode only) |
+| **Bulk Resistance** | Overall bulk-resistance comparison (bar chart, needle mode only) |
 | **GDL Resistance** | GDL baseline resistance (line plot) |
 | **GDL Resistance @ X bar** | GDL resistance at the selected bar pressure (bar chart) |
 
@@ -115,7 +116,7 @@ All graphs are editable in the browser and exportable as SVG via the Plotly mode
 
 ## Typical workflow
 
-1. Start the app — or load a saved **project** to continue where you left off — and (optionally) set **TPR (Needle)** and **Thermal Correction**.
+1. Start the app — or load a saved **project** to continue where you left off — and (optionally) set **Bulk Resistance (Needle)** and **Thermal Correction**.
 2. Import measurements — drag & drop into a group, or scan a folder.
 3. Optionally create an **average** of repeat measurements.
 4. Adjust trace styles in **Trace Options** if needed.

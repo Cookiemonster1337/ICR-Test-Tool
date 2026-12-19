@@ -324,7 +324,6 @@ PROJECT_SETTINGS = [
     "icr_measurement_area",
     "icr_fixed_tpr_enabled",
     "icr_fixed_tpr",
-    "icr_total_gdl_correction",
     # Trace options
     "icr_color_scheme",
     # Plot options
@@ -475,7 +474,6 @@ def compute_measurement_summary(
     selected_currents=None,
     fixed_tpr: float = 0.0,
     fixed_tpr_enabled: bool = True,
-    account_gdl: bool = False,
 ) -> pd.DataFrame:
     total_col, needle_col = get_voltage_columns(thermo_correction, use_needle)
     required_columns = REQUIRED_COLUMNS | {total_col}
@@ -498,7 +496,7 @@ def compute_measurement_summary(
     if use_needle:
         df_data = df_data.merge(gdl_avg, on=["p_rounded"], how="left")
         if fixed_tpr_enabled:
-            # Fixed TPR replaces the measured needle for the ICR correction:
+            # Fixed bulk resistance replaces the measured needle for the ICR correction:
             # no needle voltage is subtracted here, the fixed value is applied
             # below as a ÷2 correction (same effect as the measured needle).
             df_data["U_diff"] = df_data[total_col]
@@ -511,21 +509,18 @@ def compute_measurement_summary(
         df_data["Rges"] = (df_data[total_col] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
     df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * df_data["measuring area / cm2"] * 1000
     if fixed_tpr_enabled and fixed_tpr:
-        # Fixed-TPR correction: same effect as the measured needle (R_needle is
-        # subtracted from the stack resistance, so ICR drops by TPR/2).
+        # Fixed bulk-resistance correction: same effect as the measured needle
+        # (R_needle is subtracted from the stack resistance, so ICR drops by R_bulk/2).
         df_data["R_contact [mOhm*cm2]"] = df_data["R_contact [mOhm*cm2]"] - fixed_tpr / 2
     # Total measured resistance (voltage / current), same specific units as the
-    # ICR and TPR plots; corrected by the fixed TPR like the ICR values.
-    # With account_gdl, the GDL average resistance is subtracted from the
-    # measured stack resistance first (same subtraction as the ICR values).
-    if account_gdl:
-        df_data["R_total [mOhm*cm2]"] = (
-            df_data[total_col] / df_data["I_act/ mA"] - df_data["R_ges_avg"]
-        ) * measurement_area * 1000
-    else:
-        df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * measurement_area * 1000
+    # ICR and bulk-resistance plots; corrected by the fixed bulk resistance like
+    # the ICR values.
+    df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * measurement_area * 1000
     if fixed_tpr_enabled and fixed_tpr:
         df_data["R_total [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - fixed_tpr / 2
+    # TPR (through-plane resistance) = Total Resistance - GDL correction, i.e.
+    # the GDL average resistance subtracted point by point in the same units.
+    df_data["R_tpr [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - df_data["R_ges_avg"] * measurement_area * 1000
     df_data["current_rounded_mA"] = df_data["I_act/ mA"].round(-3)
     if use_needle:
         df_data["R_needle [mOhm*cm2]"] = (
@@ -537,6 +532,8 @@ def compute_measurement_summary(
         "std": ("R_contact [mOhm*cm2]", "std"),
         "total_mean": ("R_total [mOhm*cm2]", "mean"),
         "total_std": ("R_total [mOhm*cm2]", "std"),
+        "tp_mean": ("R_tpr [mOhm*cm2]", "mean"),
+        "tp_std": ("R_tpr [mOhm*cm2]", "std"),
     }
     if use_needle:
         aggregations.update({
@@ -745,7 +742,6 @@ def collect_measurements(
     series_styles=None,
     fixed_tpr: float = 0.0,
     fixed_tpr_enabled: bool = True,
-    account_gdl: bool = False,
 ) -> Tuple[Dict[str, dict], Dict[str, dict], List[str]]:
     uploads_store = uploads_store or {}
     series_data: Dict[str, dict] = {}
@@ -801,7 +797,6 @@ def collect_measurements(
                     selected_currents=(series_styles or {}).get(key, {}).get("selected_currents"),
                     fixed_tpr=fixed_tpr,
                     fixed_tpr_enabled=fixed_tpr_enabled,
-                    account_gdl=account_gdl,
                 )
                 cycle_summary = summary.attrs.get("cycle_summary", pd.DataFrame())
                 current_density_summary = summary.attrs.get("current_density_summary", pd.DataFrame())
@@ -839,6 +834,8 @@ def collect_measurements(
                     "std": summary["std"].tolist(),
                     "total_mean": summary["total_mean"].tolist(),
                     "total_std": summary["total_std"].tolist(),
+                    "tp_mean": summary["tp_mean"].tolist(),
+                    "tp_std": summary["tp_std"].tolist(),
                     "needle_mean": summary.get("needle_mean", pd.Series(dtype=float)).tolist(),
                     "needle_std": summary.get("needle_std", pd.Series(dtype=float)).tolist(),
                     "needle_overall_mean": summary.get("needle_overall_mean", pd.Series(dtype=float)).iloc[0]
@@ -859,16 +856,20 @@ def average_measurements(name, members):
     rows = []
     for data in members:
         totals = data.get("total_mean") or []
+        through_plane = data.get("tp_mean") or []
         for index, pressure in enumerate(data["p_rounded"]):
             rows.append({"pressure": pressure, "icr": data["mean"][index],
                          "total": totals[index] if index < len(totals) else None,
+                         "tp": through_plane[index] if index < len(through_plane) else None,
                          "tpr": data["needle_mean"][index] if index < len(data["needle_mean"]) else None})
-    frame = pd.DataFrame(rows, columns=["pressure", "icr", "total", "tpr"])
+    frame = pd.DataFrame(rows, columns=["pressure", "icr", "total", "tp", "tpr"])
     frame["tpr"] = pd.to_numeric(frame["tpr"], errors="coerce")
     frame["total"] = pd.to_numeric(frame["total"], errors="coerce")
+    frame["tp"] = pd.to_numeric(frame["tp"], errors="coerce")
     grouped = frame.groupby("pressure").agg(
         icr=("icr", "mean"), std=("icr", "std"),
         total=("total", "mean"), total_std=("total", "std"),
+        tp=("tp", "mean"), tp_std=("tp", "std"),
         tpr=("tpr", "mean"), tpr_std=("tpr", "std"),
     ).reset_index()
     result = {
@@ -884,6 +885,8 @@ def average_measurements(name, members):
         "needle_std": grouped["tpr_std"].tolist(), "cycles": [], "current_density": [],
         "total_mean": grouped["total"].tolist(),
         "total_std": grouped["total_std"].tolist(),
+        "tp_mean": grouped["tp"].tolist(),
+        "tp_std": grouped["tp_std"].tolist(),
         "average_members": members,
     }
     overall = pd.Series([d.get("needle_overall_mean") for d in members], dtype=float).dropna()
@@ -1458,7 +1461,7 @@ def layout():
                     html.Div(
                         [
                             field(
-                                "TPR (Needle)",
+                                "Bulk Resistance (Needle)",
                                 dcc.RadioItems(
                                     id="icr_calc_mode",
                                     options=[
@@ -1505,7 +1508,7 @@ def layout():
                                 ),
                             ),
                             field(
-                                "Fixed TPR [mΩ·cm²]",
+                                "Fixed Bulk Resistance [mΩ·cm²]",
                                 inline(
                                     dcc.Checklist(
                                         id="icr_fixed_tpr_enabled",
@@ -1520,15 +1523,6 @@ def layout():
                                         step=0.1,
                                         style={"width": "120px"},
                                     ),
-                                ),
-                            ),
-                            field(
-                                "Total Resistance",
-                                dcc.Checklist(
-                                    id="icr_total_gdl_correction",
-                                    options=[{"label": "Total-GDL", "value": "on"}],
-                                    value=[],
-                                    style={"minHeight": "36px", "display": "flex", "alignItems": "center"},
                                 ),
                             ),
                         ],
@@ -1568,11 +1562,19 @@ def layout():
                 ],
                 className="icr-plot-row",
             ),
-            # TPR row (needle mode only)
+            # TPR row: Total Resistance - GDL correction
             html.Div(
                 [
-                    plot_card("TPR vs. Pressure", "icr_needle_line_plot"),
-                    plot_card("TPR", "icr_needle_bar_plot"),
+                    plot_card("TPR vs. Pressure", "icr_tpr_line_plot"),
+                    plot_card("TPR @ 10 bar", "icr_tpr_bar_plot", header_id="icr_tpr_bar_header"),
+                ],
+                className="icr-plot-row",
+            ),
+            # Bulk resistance row (needle mode only)
+            html.Div(
+                [
+                    plot_card("Bulk Resistance vs. Pressure", "icr_needle_line_plot"),
+                    plot_card("Bulk Resistance", "icr_needle_bar_plot"),
                 ],
                 id="icr_needle_bar_container",
                 className="icr-plot-row",
@@ -1624,17 +1626,17 @@ def layout():
                 ],
                 className="icr-plot-row",
             ),
-            # TPR cycle pair (needle mode only)
+            # Bulk resistance cycle pair (needle mode only)
             html.Div(
                 [
                     plot_card(
-                        "TPR by cycle",
+                        "Bulk Resistance by cycle",
                         "icr_cycle_tpr_plot",
                         card_id="icr_cycle_tpr_container",
                         style={"display": "none"},
                     ),
                     plot_card(
-                        "TPR by current",
+                        "Bulk Resistance by current",
                         "icr_tpr_current_plot",
                         card_id="icr_tpr_current_container",
                         style={"display": "none"},
@@ -1985,11 +1987,11 @@ def toggle_import_feedback(_clicks, style):
     prevent_initial_call="initial_duplicate",
 )
 def sync_fixed_tpr_default(calc_mode, pending):
-    # A project load sets TPR (Needle) and keeps its saved Fixed TPR choice.
+    # A project load sets Bulk Resistance (Needle) and keeps its saved Fixed Bulk Resistance choice.
     if pending and "icr_fixed_tpr_enabled" in pending:
         return pending["icr_fixed_tpr_enabled"], None
-    # Fixed TPR is deactivated by default with TPR (Needle) = yes and
-    # activated by default with TPR (Needle) = no.
+    # Fixed bulk resistance is deactivated by default with Bulk Resistance
+    # (Needle) = yes and activated by default with Bulk Resistance (Needle) = no.
     return ([] if calc_mode == "needle" else ["on"]), no_update
 
 
@@ -2425,6 +2427,9 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     Output("icr_current_density_header", "children"),
     Output("icr_tpr_current_plot", "figure"),
     Output("icr_tpr_current_container", "style"),
+    Output("icr_tpr_line_plot", "figure"),
+    Output("icr_tpr_bar_plot", "figure"),
+    Output("icr_tpr_bar_header", "children"),
     Input("icr_update_button", "n_clicks"),
     Input("icr_order_refresh_store", "data"),
     Input("icr_bar_pressure", "value"),
@@ -2451,7 +2456,6 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     State("icr_measurement_area", "value"),
     State("icr_fixed_tpr", "value"),
     State("icr_fixed_tpr_enabled", "value"),
-    State("icr_total_gdl_correction", "value"),
     State("icr_line_width", "value"),
     State("icr_line_height", "value"),
     State("icr_bar_width", "value"),
@@ -2488,7 +2492,6 @@ def update_plot(
     measurement_area,
     fixed_tpr,
     fixed_tpr_enabled,
-    total_gdl_correction,
     line_width,
     line_height,
     bar_width,
@@ -2505,6 +2508,8 @@ def update_plot(
     gdl_bar_fig = go.Figure()
     total_line_fig = go.Figure()
     total_bar_fig = go.Figure()
+    tpr_line_fig = go.Figure()  # TPR = Total Resistance - GDL correction
+    tpr_bar_fig = go.Figure()
     cycle_icr_fig = go.Figure()
     current_density_fig = go.Figure()
     tpr_current_fig = go.Figure()
@@ -2526,13 +2531,12 @@ def update_plot(
         measurement_area = DEFAULT_MEASUREMENT_AREA_CM2
     fixed_tpr = 0.0 if fixed_tpr is None else float(fixed_tpr)
     fixed_tpr_enabled = bool(fixed_tpr_enabled)
-    account_gdl = bool(total_gdl_correction)
-    total_name = "Total (GDL corr.)" if account_gdl else "Total Resistance"
-    # A TPR correction is applied to the ICR values when the measured needle is
-    # used or a non-zero fixed TPR value is active.
+    total_name = "Total Resistance"
+    # A bulk-resistance correction is applied to the ICR values when the measured
+    # needle is used or a non-zero fixed bulk resistance is active.
     fixed_tpr_applied = fixed_tpr_enabled and fixed_tpr != 0
     tpr_correction_used = fixed_tpr_applied or (use_needle and not fixed_tpr_enabled)
-    icr_name = "ICR (TPR corr.)" if tpr_correction_used else "ICR"
+    icr_name = "ICR (bulk corr.)" if tpr_correction_used else "ICR"
     series_data, gdl_data, errors = collect_measurements(
         uploads_store or {},
         selected,
@@ -2542,7 +2546,6 @@ def update_plot(
         series_styles=style_store,
         fixed_tpr=fixed_tpr,
         fixed_tpr_enabled=fixed_tpr_enabled,
-        account_gdl=account_gdl,
     )
     for average_name, members in (average_groups or {}).items():
         average_key = series_key("__averages__", average_name)
@@ -2551,7 +2554,7 @@ def update_plot(
             uploads_store or {}, {member: True for member in members}, use_needle=use_needle,
             measurement_area=measurement_area, thermo_correction=thermo_correction,
             series_styles=average_styles, fixed_tpr=fixed_tpr,
-            fixed_tpr_enabled=fixed_tpr_enabled, account_gdl=account_gdl,
+            fixed_tpr_enabled=fixed_tpr_enabled,
         )
         missing = [member for member in members if member not in member_data]
         if missing:
@@ -2824,7 +2827,7 @@ def update_plot(
                             ),
                             html.Div(
                                 [
-                                    html.Label("Cycles for ICR / TPR"),
+                                    html.Label("Cycles for ICR / Bulk R"),
                                     dcc.Dropdown(
                                         id={"type": "icr_series_cycles", "key": key},
                                         options=[{"label": f"Cycle {v}", "value": v} for v in data["available_cycles"]],
@@ -2986,6 +2989,25 @@ def update_plot(
                 error_y=error_y,
             )
         )
+        tpr_error_y = (
+            dict(type="data", array=data.get("tp_std") or [], visible=True)
+            if show_error else None
+        )
+        tpr_line_fig.add_trace(
+            go.Scatter(
+                x=data["p_rounded"],
+                y=data.get("tp_mean") or [],
+                mode="lines+markers",
+                name=label,
+                line=dict(
+                    color=styles.get("color", "black"),
+                    dash=styles.get("dash", "solid"),
+                    width=styles.get("width", 2),
+                ),
+                opacity=styles.get("opacity", 1.0),
+                error_y=tpr_error_y,
+            )
+        )
 
         label = styles.get("name") or filename
         bar_color = styles.get("color", "black")
@@ -3014,6 +3036,22 @@ def update_plot(
                     error_y=dict(type="data", array=[data["total_std"][idx_pressure]], visible=show_error),
                 )
             )
+            tp_means, tp_stds = data.get("tp_mean") or [], data.get("tp_std") or []
+            if idx_pressure < len(tp_means):
+                tpr_bar_fig.add_trace(
+                    go.Bar(
+                        x=[label],
+                        y=[tp_means[idx_pressure]],
+                        name=label,
+                        marker=dict(color=bar_color, pattern=dict(shape=bar_pattern)),
+                        opacity=bar_opacity,
+                        error_y=dict(
+                            type="data",
+                            array=[tp_stds[idx_pressure] if idx_pressure < len(tp_stds) else None],
+                            visible=show_error,
+                        ),
+                    )
+                )
         if use_needle and data.get("needle_mean"):
             needle_error_y = (
                 dict(type="data", array=data["needle_std"], visible=True)
@@ -3054,6 +3092,7 @@ def update_plot(
             for chart, field, pressure_specific in (
                 (bar_fig, "mean", True),
                 (total_bar_fig, "total_mean", True),
+                (tpr_bar_fig, "tp_mean", True),
                 (needle_bar_fig, "needle_overall_mean", False),
             ):
                 if chart is needle_bar_fig and not use_needle:
@@ -3083,7 +3122,7 @@ def update_plot(
                     ))
 
     if show_average_points and bar_tickvals:
-        for chart in (bar_fig, total_bar_fig, needle_bar_fig):
+        for chart in (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig):
             chart.update_traces(offsetgroup="measurements", selector=dict(type="bar"))
             chart.update_xaxes(type="category", categoryorder="array", categoryarray=bar_tickvals)
 
@@ -3155,7 +3194,7 @@ def update_plot(
             )
         gdl_shown += 1
 
-    bar_charts = (bar_fig, total_bar_fig, needle_bar_fig, gdl_bar_fig)
+    bar_charts = (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig)
     if show_bar_labels:
         for chart in bar_charts:
             for trace in chart.data:
@@ -3239,6 +3278,36 @@ def update_plot(
         total_bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
         total_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
+    tpr_line_fig.update_layout(
+        title=dict(text="TPR vs. Pressure", x=0.5),
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    tpr_line_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+    tpr_line_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
+    tpr_bar_fig.update_layout(
+        title=dict(text=f"TPR @ {bar_pressure:g} bar", x=0.5),
+        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        xaxis=dict(title="measurement", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=show_legend,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=bar_gap,
+        width=bar_width,
+        height=bar_height,
+    )
+    tpr_bar_fig.update_xaxes(showgrid=False)
+    if bar_tickvals:
+        tpr_bar_fig.update_xaxes(tickmode="array", tickvals=bar_tickvals, ticktext=bar_ticktext)
+        tpr_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+
     cycle_layout = dict(
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
         legend=dict(
@@ -3261,8 +3330,8 @@ def update_plot(
         **cycle_layout,
     )
     cycle_tpr_fig.update_layout(
-        title=dict(text="TPR by cycle", x=0.5),
-        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        title=dict(text="Bulk Resistance by cycle", x=0.5),
+        yaxis=dict(title="Bulk R [mOhm*cm²]", linecolor="black", mirror=True),
         **cycle_layout,
     )
     current_density_fig.update_layout(
@@ -3278,9 +3347,9 @@ def update_plot(
     current_density_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
     current_density_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
     tpr_current_fig.update_layout(
-        title=dict(text="TPR by current", x=0.5),
+        title=dict(text="Bulk Resistance by current", x=0.5),
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
-        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        yaxis=dict(title="Bulk R [mOhm*cm²]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
         showlegend=True,
         plot_bgcolor="white",
@@ -3293,7 +3362,7 @@ def update_plot(
         chart.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
         chart.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
-    all_charts = (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig)
+    all_charts = (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig)
     for chart in all_charts:
         chart.update_xaxes(
             showline=True,
@@ -3353,24 +3422,24 @@ def update_plot(
         if errors:
             message += " " + " | ".join(errors)
         needle_bar_fig.update_layout(
-            title=dict(text="TPR", x=0.5),
-            yaxis=dict(title="TPR [mOhm*cm²]"),
+            title=dict(text="Bulk Resistance", x=0.5),
+            yaxis=dict(title="Bulk R [mOhm*cm²]"),
             xaxis=dict(title="measurement"),
             width=bar_width,
             height=bar_height,
         )
         needle_line_fig.update_layout(
-            title=dict(text="TPR vs. Pressure", x=0.5),
+            title=dict(text="Bulk Resistance vs. Pressure", x=0.5),
             xaxis=dict(title="pressure [bar]"),
-            yaxis=dict(title="TPR [mOhm*cm²]"),
+            yaxis=dict(title="Bulk R [mOhm*cm²]"),
             showlegend=show_legend,
             width=line_width,
             height=line_height,
         )
         tpr_current_fig.update_layout(
-            title=dict(text="TPR by current", x=0.5),
+            title=dict(text="Bulk Resistance by current", x=0.5),
             xaxis=dict(title="pressure [bar]"),
-            yaxis=dict(title="TPR [mOhm*cm²]"),
+            yaxis=dict(title="Bulk R [mOhm*cm²]"),
             width=line_width,
             height=line_height,
         )
@@ -3389,17 +3458,17 @@ def update_plot(
             width=bar_width,
             height=bar_height,
         )
-        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
             chart.update_layout(title_font=dict(size=16, color="black"))
             chart.update_xaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
             chart.update_yaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
-        for chart in (bar_fig, total_bar_fig, needle_bar_fig, gdl_bar_fig):
+        for chart in (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig):
             chart.update_xaxes(ticks="", mirror=True)
         if not show_titles:
-            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
                 chart.update_layout(title=None, margin=dict(t=20))
         if y_min is not None or y_max is not None:
-            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
                 chart.update_yaxes(range=y_range)
         return (
             controls, style_store, series_order_store, fig, bar_fig, pressure_options,
@@ -3416,6 +3485,9 @@ def update_plot(
             f"{icr_name} by current",
             tpr_current_fig,
             {"display": "flex" if use_needle else "none"},
+            tpr_line_fig,
+            tpr_bar_fig,
+            f"TPR @ {bar_pressure:g} bar",
         )
 
     fig.update_layout(
@@ -3466,8 +3538,8 @@ def update_plot(
         bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
     needle_bar_fig.update_layout(
-        title=dict(text="TPR", x=0.5),
-        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        title=dict(text="Bulk Resistance", x=0.5),
+        yaxis=dict(title="Bulk R [mOhm*cm²]", linecolor="black", mirror=True),
         xaxis=dict(title="measurement", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
         showlegend=show_legend,
@@ -3483,9 +3555,9 @@ def update_plot(
     needle_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
     needle_line_fig.update_layout(
-        title=dict(text="TPR vs. Pressure", x=0.5),
+        title=dict(text="Bulk Resistance vs. Pressure", x=0.5),
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
-        yaxis=dict(title="TPR [mOhm*cm²]", linecolor="black", mirror=True),
+        yaxis=dict(title="Bulk R [mOhm*cm²]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
         showlegend=show_legend,
         plot_bgcolor="white",
@@ -3495,17 +3567,17 @@ def update_plot(
     needle_line_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
     needle_line_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
-    for chart in (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+    for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
         chart.update_layout(title_font=dict(size=16, color="black"))
         chart.update_xaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
         chart.update_yaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
-    for chart in (bar_fig, total_bar_fig, needle_bar_fig, gdl_bar_fig):
+    for chart in (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig):
         chart.update_xaxes(ticks="", mirror=True)
     if not show_titles:
-        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
             chart.update_layout(title=None, margin=dict(t=20))
     if y_min is not None or y_max is not None:
-        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
             chart.update_yaxes(range=y_range)
 
     message = " | ".join(errors) if errors else ""
@@ -3524,6 +3596,9 @@ def update_plot(
         f"{icr_name} by current",
         tpr_current_fig,
         {"display": "flex" if use_needle else "none"},
+        tpr_line_fig,
+        tpr_bar_fig,
+        f"TPR @ {bar_pressure:g} bar",
     )
 
 
