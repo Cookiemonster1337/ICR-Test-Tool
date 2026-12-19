@@ -150,7 +150,13 @@ body {
     margin-top: 4px;
 }
 
-/* Dark-mode switch: one pill containing both checkbox and text. */
+.icr-header-toggles {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+/* Header switches (Laptop, Dark mode): one pill containing checkbox and text. */
 .icr-darkmode-toggle label {
     display: inline-flex !important;
     align-items: center;
@@ -594,19 +600,33 @@ body {
 .icr-page .icr-separator-card > div:last-child { flex-direction: row !important; }
 
 /* ------------------------------------------------------------------ plots */
+/* Plots always come in pairs (line | bar, by cycle | by current).  The default
+   plot sizes fit a pair on a 24-inch screen (or a 13-inch one in Laptop mode);
+   if a larger export size is chosen the pair scrolls sideways instead of
+   breaking apart. */
 .icr-plot-row {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: center;
     gap: 20px;
     margin-bottom: 20px !important;
+    overflow-x: auto;
 }
 
-/* Each chart sits on a white card; cards wrap instead of overlapping when the
-   chosen export size is wider than the screen. */
+/* Centre the pair while it fits, start at the left edge once it scrolls. */
+.icr-plot-row > .icr-plot-card:first-child { margin-left: auto; }
+.icr-plot-row > .icr-plot-card:last-child { margin-right: auto; }
+@supports (justify-content: safe center) {
+    .icr-plot-row { justify-content: safe center; }
+    .icr-plot-row > .icr-plot-card:first-child,
+    .icr-plot-row > .icr-plot-card:last-child { margin-left: 0; margin-right: 0; }
+}
+
+.icr-plot-row:empty,
+.icr-plot-row:not(:has(> .icr-plot-card:not([style*="display: none"]))) { display: none; }
+
 .icr-plot-card {
-    flex: 0 1 auto;
-    max-width: 100%;
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -665,6 +685,54 @@ body {
    charts read cleanly but stay editable. */
 .icr-page .js-plotly-plot .js-placeholder { opacity: 0 !important; transition: opacity .15s ease; }
 .icr-page .js-plotly-plot:hover .js-placeholder { opacity: .35 !important; }
+
+/* ========================================================== laptop mode */
+/* Compact layout for 13-inch screens (about 1280-1440 px wide). */
+.icr-page.icr-laptop {
+    --icr-field-h: 32px;
+    font-size: 13px;
+    padding: 0 14px 40px !important;
+}
+
+.icr-laptop .icr-page-header { padding: 14px 0 12px; margin-bottom: 16px !important; }
+.icr-laptop .icr-brand-mark { height: 38px; font-size: 16px; }
+.icr-laptop .icr-page-header h3 { font-size: 21px; }
+.icr-laptop .icr-page-subtitle { font-size: 12px; }
+
+.icr-laptop .icr-analysis-panel,
+.icr-laptop .icr-style-panel {
+    padding: 14px 16px 16px !important;
+    margin-bottom: 12px !important;
+}
+
+.icr-laptop .icr-panel-title,
+.icr-laptop .icr-style-panel h4 { font-size: 15px; margin-bottom: 10px !important; padding-bottom: 8px; }
+
+.icr-laptop .icr-split { gap: 18px; }
+.icr-laptop .icr-split > .icr-split-col { flex-basis: 300px; }
+.icr-laptop .icr-row { gap: 10px 12px; }
+.icr-laptop .icr-option-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.icr-laptop .icr-option-group { padding: 10px 12px 12px; gap: 8px; }
+.icr-laptop #icr_group_cards_container { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.icr-laptop .icr-group-card { padding: 12px !important; }
+.icr-laptop .icr-series-card { padding: 10px 12px !important; margin-bottom: 8px !important; }
+
+.icr-page.icr-laptop button:not(.dash-dropdown):not(.dash-input-stepper):not(.dash-dropdown-clear):not(.dash-dropdown-action-button) {
+    padding: 0 11px;
+    font-size: 12px;
+}
+
+.icr-laptop button.icr-update-button { height: 38px !important; padding: 0 24px !important; font-size: 14px !important; }
+.icr-laptop .icr-update-bar { margin-bottom: 16px !important; }
+.icr-laptop .icr-section-heading { margin: 4px auto 8px !important; font-size: 12px; }
+
+.icr-laptop .icr-plot-row { gap: 10px; margin-bottom: 10px !important; }
+.icr-laptop .icr-plot-card { padding: 8px 8px 4px; }
+.icr-laptop .icr-plot-header { font-size: 14px; margin-bottom: 4px; }
+.icr-laptop .icr-plot-controls { margin-bottom: 6px; }
+.icr-laptop .icr-plot-controls .dash-dropdown,
+.icr-laptop .icr-plot-controls .dash-dropdown-wrapper,
+.icr-laptop .icr-plot-controls > .icr-field > div { max-width: 100%; }
 
 /* ============================================================= dark mode */
 body:has(.icr-page.icr-dark) {

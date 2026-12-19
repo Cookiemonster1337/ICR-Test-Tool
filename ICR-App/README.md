@@ -26,7 +26,9 @@ The app computes **GDL-corrected specific contact resistance** (ICR) by subtract
 ## Dashboard overview
 
 ### Header
-- App title "ICR/TPR Analysis" and a **Dark mode** toggle (top right, persisted across sessions).
+- App title "ICR/TPR Analysis" and two toggles (top right, both persisted across sessions):
+  - **Laptop** — the layout is optimized for 24-inch screens (1920 px wide) by default. Laptop switches to a compact layout for 13-inch screens (about 1280–1440 px wide) and sets the *Standard* plot sizes to 580 × 435 px so each plot pair still fits side by side; the plots are redrawn immediately. Switching back restores 800 × 600 px.
+  - **Dark mode**.
 
 ### Analysis Options
 Located directly above the plots (below Plot Options). All calculation inputs in one panel:
@@ -68,7 +70,7 @@ Create an averaged series from several existing measurements: enter a name, pick
 ### Plot Options
 - **Color scheme** and **Legend position**
 - **Y-axis** range (auto / manual Y min / Y max)
-- Line-plot preset and **Line plot (W × H)** size
+- Line-plot preset (*Standard*: 800 × 600, or 580 × 435 in Laptop mode; *Large*: 1400 × 800) and **Line plot (W × H)** size
 - Bar-plot preset, **bar spacing**, bar values/error display, and **Bar plot (W × H)** size
 - **Hide graph titles** (titles are shown as headers above the plots by default)
 
@@ -84,9 +86,11 @@ Directly below Trace Options, collapsed behind a **Show GDL Options** button (a 
 Click **Update Plot** to apply the changes.
 
 ### Cycle measurement (optional)
-Select a specific measurement to inspect its individual cycles: **ICR by cycle**, **ICR by current**, and (needle mode) **TPR by current** sit side by side; **TPR by cycle** below them. Cycle and current selection dropdowns drive the plots.
+Select a specific measurement to inspect its individual cycles: **ICR by cycle** and **ICR by current** sit side by side; in needle mode **TPR by cycle** and **TPR by current** form a second pair below them. Cycle and current selection dropdowns drive the plots.
 
 ## Output plots
+
+Plots are always shown in pairs (line plot | bar plot, *by cycle* | *by current*). If a size larger than the screen is chosen, the pair scrolls sideways instead of breaking apart.
 
 | Plot | Contents |
 |---|---|

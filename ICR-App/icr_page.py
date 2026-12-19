@@ -825,13 +825,29 @@ def layout():
                         ],
                         className="icr-brand",
                     ),
-                    dcc.Checklist(
-                        id="icr_dark_mode",
-                        options=[{"label": "Dark mode", "value": "dark"}],
-                        value=[],
-                        persistence=True,
-                        persistence_type="local",
-                        className="icr-darkmode-toggle",
+                    html.Div(
+                        [
+                            html.Div(
+                                dcc.Checklist(
+                                    id="icr_laptop_mode",
+                                    options=[{"label": "Laptop", "value": "laptop"}],
+                                    value=[],
+                                    persistence=True,
+                                    persistence_type="local",
+                                    className="icr-darkmode-toggle",
+                                ),
+                                title="Compact layout and plot sizes for 13-inch screens (default: 24-inch)",
+                            ),
+                            dcc.Checklist(
+                                id="icr_dark_mode",
+                                options=[{"label": "Dark mode", "value": "dark"}],
+                                value=[],
+                                persistence=True,
+                                persistence_type="local",
+                                className="icr-darkmode-toggle",
+                            ),
+                        ],
+                        className="icr-header-toggles",
                     ),
                 ],
                 className="icr-page-header",
@@ -1382,6 +1398,18 @@ def layout():
                             ),
                         ),
                     ),
+                ],
+                className="icr-plot-row",
+            ),
+            # TPR cycle pair (needle mode only)
+            html.Div(
+                [
+                    plot_card(
+                        "TPR by cycle",
+                        "icr_cycle_tpr_plot",
+                        card_id="icr_cycle_tpr_container",
+                        style={"display": "none"},
+                    ),
                     plot_card(
                         "TPR by current",
                         "icr_tpr_current_plot",
@@ -1391,21 +1419,24 @@ def layout():
                 ],
                 className="icr-plot-row",
             ),
-            html.Div(
-                plot_card("TPR by cycle", "icr_cycle_tpr_plot"),
-                id="icr_cycle_tpr_container",
-                className="icr-plot-row",
-                style={"display": "none"},
-            ),
         ],
         id="icr_page_root",
         className="icr-page",
     )
 
 
-@callback(Output("icr_page_root", "className"), Input("icr_dark_mode", "value"))
-def set_icr_theme(value):
-    return "icr-page icr-dark" if "dark" in (value or []) else "icr-page"
+@callback(
+    Output("icr_page_root", "className"),
+    Input("icr_dark_mode", "value"),
+    Input("icr_laptop_mode", "value"),
+)
+def set_icr_theme(dark_value, laptop_value):
+    classes = ["icr-page"]
+    if "dark" in (dark_value or []):
+        classes.append("icr-dark")
+    if "laptop" in (laptop_value or []):
+        classes.append("icr-laptop")
+    return " ".join(classes)
 
 
 @callback(
@@ -1896,32 +1927,52 @@ def apply_legend_preset(preset):
     return no_update, no_update
 
 
+# Plot sizes (W x H) per preset.  "default" is sized so that a line plot and
+# a bar plot fit side by side: 24-inch screens (1920 px) by default, 13-inch
+# laptops (about 1280 px) in Laptop mode.  "large" is an export size.
+LINE_SIZE_PRESETS = {
+    "default": {"desktop": (800, 600), "laptop": (580, 435)},
+    "large": {"desktop": (1400, 800), "laptop": (1400, 800)},
+}
+BAR_SIZE_PRESETS = {
+    "default": {"desktop": (800, 600), "laptop": (580, 435)},
+    "large": {"desktop": (1400, 1000), "laptop": (1400, 1000)},
+}
+
+
+def preset_size(presets, preset, laptop):
+    sizes = presets.get(preset)
+    if not sizes:
+        return no_update, no_update
+    return sizes["laptop" if laptop else "desktop"]
+
+
 @callback(
     Output("icr_line_width", "value"),
     Output("icr_line_height", "value"),
-    Input("icr_line_size_preset", "value"),
-    prevent_initial_call=True,
-)
-def apply_line_size_preset(preset):
-    if preset == "large":
-        return 1400, 800
-    if preset == "default":
-        return 800, 600
-    return no_update, no_update
-
-
-@callback(
     Output("icr_bar_width", "value"),
     Output("icr_bar_height", "value"),
+    Output("icr_order_refresh_store", "data", allow_duplicate=True),
+    Input("icr_line_size_preset", "value"),
     Input("icr_bar_size_preset", "value"),
-    prevent_initial_call=True,
+    Input("icr_laptop_mode", "value"),
+    State("icr_order_refresh_store", "data"),
+    prevent_initial_call="initial_duplicate",
 )
-def apply_bar_size_preset(preset):
-    if preset == "large":
-        return 1400, 1000
-    if preset == "default":
-        return 800, 600
-    return no_update, no_update
+def apply_size_presets(line_preset, bar_preset, laptop_value, refresh_counter):
+    laptop = "laptop" in (laptop_value or [])
+    line_size = preset_size(LINE_SIZE_PRESETS, line_preset, laptop)
+    bar_size = preset_size(BAR_SIZE_PRESETS, bar_preset, laptop)
+    trigger = ctx.triggered_id
+    if trigger == "icr_line_size_preset":
+        return (*line_size, no_update, no_update, no_update)
+    if trigger == "icr_bar_size_preset":
+        return (no_update, no_update, *bar_size, no_update)
+    if trigger == "icr_laptop_mode":
+        # Switching the screen mode resizes both plot types and redraws the plots.
+        return (*line_size, *bar_size, int(refresh_counter or 0) + 1)
+    # Initial load: apply the (persisted) screen mode without redrawing.
+    return (*line_size, *bar_size, no_update)
 
 
 @callback(
