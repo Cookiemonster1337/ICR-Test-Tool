@@ -14,7 +14,10 @@ Dash pages integration for the web app.
 
 import base64
 import io
+import json
+import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -290,6 +293,151 @@ def scan_measurement_folder(folder):
         except (OSError, ValueError, UnicodeError, pd.errors.ParserError) as exc:
             warnings.append(f"Skipped measurement {path.name}: {exc}")
     return matches, warnings
+
+
+# --------------------------------------------------------------------------
+# Projects: the imported files plus all trace, GDL, plot and analysis settings,
+# saved as one JSON file on this computer so a session can be reopened later.
+# --------------------------------------------------------------------------
+PROJECT_FORMAT = "icr-tpr-project"
+PROJECT_VERSION = 1
+PROJECT_SUFFIX = ".icrproject.json"
+
+# dcc.Store ids that hold the session data.
+PROJECT_STORES = [
+    "icr_groups_store",
+    "icr_uploads_store",
+    "icr_average_groups",
+    "icr_series_styles_store",
+    "icr_series_order_store",
+    "icr_separator_counter_store",
+    "icr_gdl_options_store",
+]
+
+# Controls whose "value" is saved with a project.  Screen preferences (Laptop,
+# Dark mode) are deliberately not part of a project.
+PROJECT_SETTINGS = [
+    # Analysis options
+    "icr_calc_mode",
+    "icr_thermo_correction",
+    "icr_bar_pressure",
+    "icr_measurement_area",
+    "icr_fixed_tpr_enabled",
+    "icr_fixed_tpr",
+    "icr_total_gdl_correction",
+    # Trace options
+    "icr_color_scheme",
+    # Plot options
+    "icr_legend_preset",
+    "icr_legend_x",
+    "icr_legend_y",
+    "icr_hide_legend",
+    "icr_y_label",
+    "icr_y_min",
+    "icr_y_max",
+    "icr_line_size_preset",
+    "icr_line_width",
+    "icr_line_height",
+    "icr_bar_size_preset",
+    "icr_bar_width",
+    "icr_bar_height",
+    "icr_bar_no_gap",
+    "icr_show_bar_labels",
+    "icr_hide_titles",
+    "icr_hide_line_grid",
+    "icr_show_average_points",
+]
+
+_PROJECT_FILE_RE = re.compile(r"^[A-Za-z0-9_\-]+" + re.escape(PROJECT_SUFFIX) + r"$")
+
+
+def projects_dir() -> Path:
+    """Folder for saved projects: $ICR_PROJECTS_DIR, else Documents/ICR-TPR Projects."""
+    override = os.environ.get("ICR_PROJECTS_DIR")
+    if override:
+        return Path(override).expanduser()
+    documents = Path.home() / "Documents"
+    return (documents if documents.is_dir() else Path.home()) / "ICR-TPR Projects"
+
+
+def project_file_name(name: str) -> str:
+    token = sanitize_token(name)
+    if not token:
+        raise ValueError("Enter a project name (letters, digits, '-' or '_').")
+    return token + PROJECT_SUFFIX
+
+
+def project_path(file_name: str) -> Path:
+    """Resolve a project file inside the projects folder; refuse anything else."""
+    if not file_name or not _PROJECT_FILE_RE.match(str(file_name)):
+        raise ValueError("Invalid project file name.")
+    return projects_dir() / file_name
+
+
+def list_projects() -> List[dict]:
+    """Saved projects, newest first: [{'file', 'name', 'saved_at'}]."""
+    folder = projects_dir()
+    if not folder.is_dir():
+        return []
+    projects = []
+    for path in folder.glob("*" + PROJECT_SUFFIX):
+        if not _PROJECT_FILE_RE.match(path.name):
+            continue
+        name, saved_at = path.name[: -len(PROJECT_SUFFIX)], None
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                header = json.load(handle)
+            name = header.get("name") or name
+            saved_at = header.get("saved_at")
+        except (OSError, ValueError):
+            pass
+        projects.append({"file": path.name, "name": name, "saved_at": saved_at, "mtime": path.stat().st_mtime})
+    projects.sort(key=lambda item: item["mtime"], reverse=True)
+    return projects
+
+
+def format_saved_at(saved_at) -> str:
+    try:
+        return datetime.fromisoformat(saved_at).strftime("%d.%m.%Y %H:%M") if saved_at else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def project_option_label(project: dict) -> str:
+    stamp = format_saved_at(project.get("saved_at"))
+    return f"{project['name']}  ·  {stamp}" if stamp else project["name"]
+
+
+def write_project(name: str, stores: Dict, settings: Dict) -> Tuple[str, bool]:
+    """Write a project file atomically. Returns (file name, existed before)."""
+    file_name = project_file_name(name)
+    path = project_path(file_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existed = path.exists()
+    payload = {
+        "format": PROJECT_FORMAT,
+        "version": PROJECT_VERSION,
+        "name": str(name).strip(),
+        "saved_at": datetime.now().isoformat(timespec="seconds"),
+        "settings": settings,
+        "stores": stores,
+    }
+    tmp_path = path.with_name(path.name + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+    os.replace(tmp_path, path)
+    return file_name, existed
+
+
+def read_project(file_name: str) -> Dict:
+    path = project_path(file_name)
+    with path.open("r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    if not isinstance(payload, dict) or payload.get("format") != PROJECT_FORMAT:
+        raise ValueError(f"'{file_name}' is not an ICR/TPR project file.")
+    if int(payload.get("version") or 0) > PROJECT_VERSION:
+        raise ValueError("This project was saved by a newer version of the app.")
+    return payload
 
 
 def compute_gdl_avg(
@@ -851,6 +999,81 @@ def layout():
                     ),
                 ],
                 className="icr-page-header",
+            ),
+            # -------------------------------------------------------- projects
+            html.Div(
+                [
+                    html.Div("Projects", className="icr-panel-title"),
+                    html.Div(
+                        [
+                            # Left: save the current session
+                            html.Div(
+                                [
+                                    html.Div("Save current setup", className="icr-section-title"),
+                                    html.Div(
+                                        "Stores the imported files, averages, trace and GDL options, plot and analysis options.",
+                                        className="icr-hint",
+                                    ),
+                                    html.Div(
+                                        [
+                                            field(
+                                                "Project name",
+                                                dcc.Input(
+                                                    id="icr_project_name",
+                                                    type="text",
+                                                    placeholder="e.g. coating_study_2024",
+                                                    debounce=False,
+                                                    style={"width": "100%"},
+                                                ),
+                                                grow=True,
+                                            ),
+                                            html.Button("Save project", id="icr_project_save", n_clicks=0, className="icr-btn-primary"),
+                                        ],
+                                        className="icr-row",
+                                    ),
+                                ],
+                                className="icr-split-col",
+                            ),
+                            html.Div(className="icr-panel-divider"),
+                            # Right: open or delete a saved project
+                            html.Div(
+                                [
+                                    html.Div("Open saved project", className="icr-section-title"),
+                                    html.Div(
+                                        ["Saved on this computer in ", html.Code(id="icr_projects_folder")],
+                                        className="icr-hint",
+                                    ),
+                                    html.Div(
+                                        [
+                                            field(
+                                                "Saved projects",
+                                                dcc.Dropdown(
+                                                    id="icr_project_select",
+                                                    options=[],
+                                                    value=None,
+                                                    placeholder="Select a project",
+                                                    clearable=False,
+                                                ),
+                                                grow=True,
+                                            ),
+                                            html.Button("Load project", id="icr_project_load", n_clicks=0, className="icr-btn-primary"),
+                                            html.Button("Delete", id="icr_project_delete", n_clicks=0, className="icr-btn-danger"),
+                                        ],
+                                        className="icr-row",
+                                    ),
+                                ],
+                                className="icr-split-col",
+                            ),
+                        ],
+                        className="icr-split",
+                    ),
+                    html.Div(id="icr_project_message", style={"marginTop": "10px"}),
+                    dcc.ConfirmDialog(id="icr_project_delete_confirm"),
+                    dcc.Store(id="icr_projects_refresh", storage_type="memory", data=0),
+                    # Saved values handed to the preset / default callbacks that a load triggers.
+                    dcc.Store(id="icr_project_pending", storage_type="memory", data=None),
+                ],
+                className="icr-analysis-panel icr-panel-projects",
             ),
             # ---------------------------------------------------------- import
             html.Div(
@@ -1756,12 +1979,18 @@ def toggle_import_feedback(_clicks, style):
 
 @callback(
     Output("icr_fixed_tpr_enabled", "value"),
+    Output("icr_project_pending", "data", allow_duplicate=True),
     Input("icr_calc_mode", "value"),
+    State("icr_project_pending", "data"),
+    prevent_initial_call="initial_duplicate",
 )
-def sync_fixed_tpr_default(calc_mode):
+def sync_fixed_tpr_default(calc_mode, pending):
+    # A project load sets TPR (Needle) and keeps its saved Fixed TPR choice.
+    if pending and "icr_fixed_tpr_enabled" in pending:
+        return pending["icr_fixed_tpr_enabled"], None
     # Fixed TPR is deactivated by default with TPR (Needle) = yes and
     # activated by default with TPR (Needle) = no.
-    return [] if calc_mode == "needle" else ["on"]
+    return ([] if calc_mode == "needle" else ["on"]), no_update
 
 
 @callback(
@@ -1914,10 +2143,19 @@ def toggle_gdl_options(_clicks, style):
 @callback(
     Output("icr_legend_x", "value"),
     Output("icr_legend_y", "value"),
+    Output("icr_project_pending", "data", allow_duplicate=True),
     Input("icr_legend_preset", "value"),
+    State("icr_project_pending", "data"),
     prevent_initial_call=True,
 )
-def apply_legend_preset(preset):
+def apply_legend_preset(preset, pending):
+    # A project load restores the saved position, not the preset's default.
+    if pending and "icr_legend_x" in pending:
+        return pending.get("icr_legend_x"), pending.get("icr_legend_y"), None
+    return (*legend_preset_position(preset), no_update)
+
+
+def legend_preset_position(preset):
     if preset == "top_left":
         return 0.02, 0.98
     if preset == "top_right":
@@ -1953,26 +2191,38 @@ def preset_size(presets, preset, laptop):
     Output("icr_bar_width", "value"),
     Output("icr_bar_height", "value"),
     Output("icr_order_refresh_store", "data", allow_duplicate=True),
+    Output("icr_project_pending", "data", allow_duplicate=True),
     Input("icr_line_size_preset", "value"),
     Input("icr_bar_size_preset", "value"),
     Input("icr_laptop_mode", "value"),
     State("icr_order_refresh_store", "data"),
+    State("icr_project_pending", "data"),
     prevent_initial_call="initial_duplicate",
 )
-def apply_size_presets(line_preset, bar_preset, laptop_value, refresh_counter):
+def apply_size_presets(line_preset, bar_preset, laptop_value, refresh_counter, pending):
     laptop = "laptop" in (laptop_value or [])
+    trigger = ctx.triggered_id
+    if pending and trigger in ("icr_line_size_preset", "icr_bar_size_preset"):
+        # A project load sets the presets: keep its saved sizes, not the presets' defaults.
+        return (
+            pending.get("icr_line_width", no_update),
+            pending.get("icr_line_height", no_update),
+            pending.get("icr_bar_width", no_update),
+            pending.get("icr_bar_height", no_update),
+            no_update,
+            None,
+        )
     line_size = preset_size(LINE_SIZE_PRESETS, line_preset, laptop)
     bar_size = preset_size(BAR_SIZE_PRESETS, bar_preset, laptop)
-    trigger = ctx.triggered_id
     if trigger == "icr_line_size_preset":
-        return (*line_size, no_update, no_update, no_update)
+        return (*line_size, no_update, no_update, no_update, no_update)
     if trigger == "icr_bar_size_preset":
-        return (no_update, no_update, *bar_size, no_update)
+        return (no_update, no_update, *bar_size, no_update, no_update)
     if trigger == "icr_laptop_mode":
         # Switching the screen mode resizes both plot types and redraws the plots.
-        return (*line_size, *bar_size, int(refresh_counter or 0) + 1)
+        return (*line_size, *bar_size, int(refresh_counter or 0) + 1, no_update)
     # Initial load: apply the (persisted) screen mode without redrawing.
-    return (*line_size, *bar_size, no_update)
+    return (*line_size, *bar_size, no_update, no_update)
 
 
 @callback(
@@ -2260,6 +2510,11 @@ def update_plot(
     tpr_current_fig = go.Figure()
     cycle_tpr_fig = go.Figure()
     selected = selected_series_map(selected_values, selected_ids)
+    # Measurements whose group card has not been rendered yet (e.g. right after
+    # loading a project) have no checkbox: include them.
+    for group_name, group_data in (uploads_store or {}).items():
+        for file_name in ((group_data or {}).get("measurements") or {}):
+            selected.setdefault(series_key(group_name, file_name), True)
     use_needle = calc_mode == "needle"
     thermo_correction = (thermo_correction or "yes") != "no"
     measurement_area = (
@@ -3270,3 +3525,135 @@ def update_plot(
         tpr_current_fig,
         {"display": "flex" if use_needle else "none"},
     )
+
+
+# ------------------------------------------------------------------ projects
+@callback(
+    Output("icr_project_select", "options"),
+    Output("icr_projects_folder", "children"),
+    Input("icr_projects_refresh", "data"),
+)
+def refresh_project_list(_refresh):
+    return project_options(), str(projects_dir())
+
+
+def project_options() -> List[dict]:
+    return [{"label": project_option_label(project), "value": project["file"]} for project in list_projects()]
+
+
+@callback(
+    Output("icr_project_message", "children"),
+    Output("icr_project_select", "options", allow_duplicate=True),
+    Output("icr_project_select", "value"),
+    Input("icr_project_save", "n_clicks"),
+    State("icr_project_name", "value"),
+    *[State(store_id, "data") for store_id in PROJECT_STORES],
+    *[State(setting_id, "value") for setting_id in PROJECT_SETTINGS],
+    prevent_initial_call=True,
+)
+def save_project(n_clicks, name, *values):
+    if not n_clicks:
+        return no_update, no_update, no_update
+    stores = dict(zip(PROJECT_STORES, values[: len(PROJECT_STORES)]))
+    settings = dict(zip(PROJECT_SETTINGS, values[len(PROJECT_STORES):]))
+    try:
+        file_name, existed = write_project(name, stores, settings)
+    except (OSError, ValueError, TypeError) as exc:
+        return html.Div(f"Project not saved: {exc}", className="icr-msg-error"), no_update, no_update
+    n_measurements = sum(len((group or {}).get("measurements") or {}) for group in (stores["icr_uploads_store"] or {}).values())
+    verb = "Updated" if existed else "Saved"
+    message = f"{verb} project '{str(name).strip()}' ({n_measurements} measurements) in {project_path(file_name)}."
+    # Options and value in one response, so the new project is selectable at once.
+    return html.Div(message, className="icr-msg-success"), project_options(), file_name
+
+
+@callback(
+    *[Output(store_id, "data", allow_duplicate=True) for store_id in PROJECT_STORES],
+    *[Output(setting_id, "value", allow_duplicate=True) for setting_id in PROJECT_SETTINGS],
+    Output("icr_project_pending", "data", allow_duplicate=True),
+    Output("icr_order_refresh_store", "data", allow_duplicate=True),
+    Output("icr_project_name", "value"),
+    Output("icr_project_message", "children", allow_duplicate=True),
+    Input("icr_project_load", "n_clicks"),
+    State("icr_project_select", "value"),
+    State("icr_order_refresh_store", "data"),
+    prevent_initial_call=True,
+)
+def load_project(n_clicks, file_name, refresh):
+    n_outputs = len(PROJECT_STORES) + len(PROJECT_SETTINGS) + 3
+
+    def fail(text):
+        return (*([no_update] * n_outputs), html.Div(text, className="icr-msg-error"))
+
+    if not n_clicks:
+        return (*([no_update] * n_outputs), no_update)
+    if not file_name:
+        return fail("Select a saved project first.")
+    try:
+        project = read_project(file_name)
+    except FileNotFoundError:
+        return fail("This project file no longer exists.")
+    except (OSError, ValueError) as exc:
+        return fail(f"Project could not be loaded: {exc}")
+
+    stores = project.get("stores") or {}
+    settings = project.get("settings") or {}
+    store_values = [stores.get(store_id, no_update) for store_id in PROJECT_STORES]
+    setting_values = [settings.get(setting_id, no_update) for setting_id in PROJECT_SETTINGS]
+    # Values that the preset / default callbacks (triggered by this load) must keep.
+    pending = {
+        key: settings[key]
+        for key in ("icr_fixed_tpr_enabled", "icr_legend_x", "icr_legend_y",
+                    "icr_line_width", "icr_line_height", "icr_bar_width", "icr_bar_height")
+        if key in settings
+    }
+    uploads = stores.get("icr_uploads_store") or {}
+    n_measurements = sum(len((group or {}).get("measurements") or {}) for group in uploads.values())
+    message = html.Div(
+        f"Loaded project '{project.get('name')}' ({n_measurements} measurements, saved {format_saved_at(project.get('saved_at')) or 'unknown'}).",
+        className="icr-msg-success",
+    )
+    return (
+        *store_values,
+        *setting_values,
+        pending or None,
+        int(refresh or 0) + 1,
+        project.get("name") or no_update,
+        message,
+    )
+
+
+@callback(
+    Output("icr_project_delete_confirm", "displayed"),
+    Output("icr_project_delete_confirm", "message"),
+    Output("icr_project_message", "children", allow_duplicate=True),
+    Input("icr_project_delete", "n_clicks"),
+    State("icr_project_select", "value"),
+    prevent_initial_call=True,
+)
+def confirm_delete_project(n_clicks, file_name):
+    if not n_clicks:
+        return no_update, no_update, no_update
+    if not file_name:
+        return False, no_update, html.Div("Select a saved project first.", className="icr-msg-error")
+    return True, f"Delete the saved project '{file_name[: -len(PROJECT_SUFFIX)]}' from this computer? This cannot be undone.", no_update
+
+
+@callback(
+    Output("icr_project_message", "children", allow_duplicate=True),
+    Output("icr_project_select", "options", allow_duplicate=True),
+    Output("icr_project_select", "value", allow_duplicate=True),
+    Input("icr_project_delete_confirm", "submit_n_clicks"),
+    State("icr_project_select", "value"),
+    prevent_initial_call=True,
+)
+def delete_project(submit_clicks, file_name):
+    if not submit_clicks or not file_name:
+        return no_update, no_update, no_update
+    try:
+        project_path(file_name).unlink()
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        return html.Div(f"Project not deleted: {exc}", className="icr-msg-error"), no_update, no_update
+    return html.Div(f"Deleted project '{file_name[: -len(PROJECT_SUFFIX)]}'.", className="icr-hint"), project_options(), None

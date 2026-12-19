@@ -488,12 +488,22 @@ body {
     font-size: 12px !important;
 }
 
-.icr-page #icr_clear_all_btn {
-    border-color: #d6a9a5;
-    color: var(--icr-danger);
+/* Destructive actions (Clear all, Delete project). */
+.icr-page #icr_clear_all_btn,
+.icr-page button.icr-btn-danger {
+    border-color: #d6a9a5 !important;
+    color: var(--icr-danger) !important;
 }
 
-.icr-page #icr_clear_all_btn:hover { background: #fcf1f0; border-color: var(--icr-danger); color: var(--icr-danger); }
+.icr-page button.icr-btn-danger:hover,
+.icr-page #icr_clear_all_btn:hover {
+    background: #fcf1f0 !important;
+    border-color: var(--icr-danger) !important;
+    color: var(--icr-danger) !important;
+}
+
+.icr-dark button.icr-btn-danger:hover,
+.icr-dark #icr_clear_all_btn:hover { background: #3a1d1d !important; }
 
 /* Series move buttons (▲ ▼) stay compact. */
 .icr-page .icr-series-card button[id*="move"] {
@@ -512,6 +522,17 @@ body {
 }
 
 #icr_status_message { color: var(--icr-muted); font-size: 13px; margin: 0 !important; }
+
+.icr-page code {
+    padding: 1px 5px;
+    background: var(--icr-subtle);
+    border: 1px solid var(--icr-line);
+    border-radius: 4px;
+    font-family: Consolas, "SFMono-Regular", Menlo, monospace;
+    font-size: 11.5px;
+    color: var(--icr-ink);
+    overflow-wrap: anywhere;
+}
 
 /* Feedback messages */
 .icr-msg-error { color: var(--icr-danger); font-size: 13px; }

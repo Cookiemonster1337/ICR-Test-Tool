@@ -30,6 +30,14 @@ The app computes **GDL-corrected specific contact resistance** (ICR) by subtract
   - **Laptop** — the layout is optimized for 24-inch screens (1920 px wide) by default. Laptop switches to a compact layout for 13-inch screens (about 1280–1440 px wide) and sets the *Standard* plot sizes to 580 × 435 px so each plot pair still fits side by side; the plots are redrawn immediately. Switching back restores 800 × 600 px.
   - **Dark mode**.
 
+### Projects
+Save the current setup and reopen it after restarting the app (top panel):
+- **Save project** — enter a name and click *Save project*. A project contains the imported files (GDL and measurement data are embedded, so the original files are not needed later), groups, averages, separators, all **Trace Options** (names, colors, line styles, cycles/currents, …), **GDL Options**, **Plot Options** and **Analysis Options**. Saving again under the same name updates the project. *Laptop* and *Dark mode* are screen preferences and are not stored in projects.
+- **Load project** — pick a project from *Saved projects* (newest first, with the save date) and click *Load project*. The plots are redrawn with the saved settings.
+- **Delete** — removes the selected project file after a confirmation.
+
+Projects are stored as `<name>.icrproject.json` files in `Documents/ICR-TPR Projects` in your user folder (or your home folder if there is no *Documents* folder); the panel shows the exact path. Set the environment variable `ICR_PROJECTS_DIR` to use a different folder, e.g. a shared network drive.
+
 ### Analysis Options
 Located directly above the plots (below Plot Options). All calculation inputs in one panel:
 - **TPR (Needle): yes / no** — enables the needle-based TPR analysis and all TPR plots (default: *no*).
@@ -107,8 +115,9 @@ All graphs are editable in the browser and exportable as SVG via the Plotly mode
 
 ## Typical workflow
 
-1. Start the app and (optionally) set **TPR (Needle)** and **Thermal Correction**.
+1. Start the app — or load a saved **project** to continue where you left off — and (optionally) set **TPR (Needle)** and **Thermal Correction**.
 2. Import measurements — drag & drop into a group, or scan a folder.
 3. Optionally create an **average** of repeat measurements.
 4. Adjust trace styles in **Trace Options** if needed.
 5. Click **Update Plot** to (re)generate all plots.
+6. Optionally **Save project** to keep the data and all settings for later.
