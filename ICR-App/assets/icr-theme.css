@@ -1,32 +1,40 @@
 /*
    ICR / TPR analysis – ZBT corporate look.
 
-   Design rules taken from zbt.de: white surfaces on a very light grey page,
-   ZBT blue as the single accent colour, graphite text, a clean sans-serif,
-   square-ish corners and thin rules instead of heavy shadows.
+   Tokens follow zbt.de: primary blue #005eb8 with its blue scale
+   (#eaf5fd … #003262), secondary green #548c51, Montserrat, 6px radii,
+   white surfaces with thin rules instead of heavy shadows.
 
    Plotly charts keep their own scientific styling; only the workspace around
    them is themed.  Works with Dash 2.x (react-select dropdowns) and Dash 3/4
    (dash-dropdown / dash-input components, themed through --Dash-* variables).
 */
 
+/* Montserrat (SIL OFL 1.1, see fonts/OFL-Montserrat.txt) is bundled so the
+   app looks the same offline. */
+@font-face { font-family: "Montserrat"; font-style: normal; font-weight: 400; font-display: swap; src: url("fonts/montserrat-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Montserrat"; font-style: normal; font-weight: 500; font-display: swap; src: url("fonts/montserrat-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Montserrat"; font-style: normal; font-weight: 600; font-display: swap; src: url("fonts/montserrat-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Montserrat"; font-style: normal; font-weight: 700; font-display: swap; src: url("fonts/montserrat-latin-700-normal.woff2") format("woff2"); }
+
 /* ------------------------------------------------------------------ tokens */
 :root {
-    --icr-blue: #005b9f;
-    --icr-blue-dark: #003f6f;
-    --icr-blue-soft: #e8f1f8;
-    --icr-ink: #1d2b36;
-    --icr-muted: #5b6b78;
-    --icr-line: #d6e0e7;
-    --icr-field-border: #b4c4cf;
+    --icr-blue: #005eb8;          /* ZBT primary-600 */
+    --icr-blue-dark: #0b3b6f;     /* primary-900 */
+    --icr-blue-soft: #eaf5fd;     /* primary-200 */
+    --icr-ink: #1f2a37;
+    --icr-muted: #5a6675;
+    --icr-line: #d9e3ec;
+    --icr-field-border: #b7c5d3;
     --icr-surface: #ffffff;
-    --icr-subtle: #f6f9fb;
-    --icr-page: #eef2f5;
+    --icr-subtle: #f4fbff;        /* primary-100 */
+    --icr-page: #f2f5f8;
+    --icr-green: #548c51;         /* ZBT secondary */
     --icr-danger: #b3261e;
-    --icr-success: #1e7b3c;
-    --icr-radius: 3px;
+    --icr-success: #3f683c;       /* green-600 */
+    --icr-radius: 6px;
     --icr-field-h: 36px;
-    --icr-font: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --icr-font: "Montserrat", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
 
 /* Dash 3/4 component theme (checkboxes, radios, dropdowns, inputs).  Declared
@@ -41,7 +49,7 @@ body:has(.icr-page.icr-dark) {
     --Dash-Stroke-Strong: var(--icr-field-border);
     --Dash-Stroke-Weak: var(--icr-line);
     --Dash-Fill-Primary-Hover: var(--icr-blue-soft);
-    --Dash-Fill-Primary-Active: #d3e5f2;
+    --Dash-Fill-Primary-Active: #d5eafb;
 }
 
 body {
@@ -112,9 +120,9 @@ body {
     padding: 0 12px;
     background: var(--icr-blue);
     color: #fff;
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 700;
-    letter-spacing: .08em;
+    letter-spacing: .06em;
     border-radius: var(--icr-radius);
 }
 
@@ -174,6 +182,10 @@ body {
     padding: 18px 22px 20px !important;
     margin-bottom: 16px !important;
 }
+
+/* Calculation settings use the ZBT secondary green to stand apart from layout options. */
+.icr-page .icr-panel-calc { border-left-color: var(--icr-green) !important; }
+.icr-page .icr-panel-calc .icr-panel-title { color: var(--icr-success); }
 
 .icr-panel-title,
 .icr-style-panel h4 {
@@ -373,7 +385,7 @@ body {
 .icr-page .is-focused:not(.is-open) > .Select-control {
     border-color: var(--icr-blue) !important;
     outline: none !important;
-    box-shadow: 0 0 0 3px rgba(0, 91, 159, .15) !important;
+    box-shadow: 0 0 0 3px rgba(0, 94, 184, .16) !important;
 }
 
 .icr-page .dash-input-container:focus-within > input { box-shadow: none !important; }
@@ -659,9 +671,9 @@ body:has(.icr-page.icr-dark) {
     background: #0d1b26;
     color-scheme: dark;
 
-    --icr-blue: #3d9be0;
-    --icr-blue-dark: #6cb4ea;
-    --icr-blue-soft: #16354b;
+    --icr-blue: #36a1fa;          /* primary-400 */
+    --icr-blue-dark: #7cc0fd;     /* primary-300 */
+    --icr-blue-soft: #0b3b6f;
     --icr-ink: #e9f0f5;
     --icr-muted: #a6b6c2;
     --icr-line: #2c4557;
@@ -670,7 +682,7 @@ body:has(.icr-page.icr-dark) {
     --icr-subtle: #182f40;
     --icr-page: #0d1b26;
     --icr-danger: #ff8a80;
-    --icr-success: #7fd492;
+    --icr-success: #98c295;
 
     --Dash-Fill-Inverse-Strong: #132736;
     --Dash-Text-Disabled: #7f93a2;
@@ -680,12 +692,12 @@ body:has(.icr-page.icr-dark) {
 
 .icr-page.icr-dark { color-scheme: dark; }
 
-.icr-dark .icr-brand-mark { background: #005b9f; }
+.icr-dark .icr-brand-mark { background: #005eb8; }
 
-.icr-dark .icr-page button.icr-btn-primary,
-.icr-dark button.icr-update-button { background: #0a6fbf !important; border-color: #0a6fbf !important; }
+.icr-dark button.icr-btn-primary,
+.icr-dark button.icr-update-button { background: #005eb8 !important; border-color: #005eb8 !important; }
 .icr-dark button.icr-update-button:hover,
-.icr-dark button.icr-btn-primary:hover { background: #0b80d9 !important; border-color: #0b80d9 !important; }
+.icr-dark button.icr-btn-primary:hover { background: #0c85eb !important; border-color: #0c85eb !important; }
 
 .icr-dark .dash-dropdown-content,
 body:has(.icr-page.icr-dark) .dash-dropdown-content { background: #132736; color: #e9f0f5; }

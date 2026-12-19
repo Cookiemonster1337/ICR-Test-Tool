@@ -1297,7 +1297,7 @@ def layout():
                         style={"gap": "14px 28px"},
                     ),
                 ],
-                className="icr-analysis-panel",
+                className="icr-analysis-panel icr-panel-calc",
             ),
             html.Div(
                 [
