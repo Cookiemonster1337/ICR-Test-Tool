@@ -231,8 +231,9 @@ def swatch(color: str) -> html.Div:
         style={
             "width": "16px",
             "height": "16px",
-            "border": "1px solid #333",
+            "border": "1px solid rgba(0, 0, 0, 0.35)",
             "backgroundColor": color or "transparent",
+            "flex": "0 0 auto",
             "display": "inline-block",
             "verticalAlign": "middle",
             "borderRadius": "2px",
@@ -764,20 +765,65 @@ def average_measurements(name, members):
     return result
 
 
+GRAPH_CONFIG = {
+    "displaylogo": False,
+    "editable": True,
+    "toImageButtonOptions": {"format": "svg"},
+}
+
+
+def field(label, *children, grow=False, **kwargs):
+    """A labelled form field: label on top, control(s) below."""
+    class_name = "icr-field icr-field-grow" if grow else "icr-field"
+    content = ([html.Label(label)] if label is not None else []) + list(children)
+    return html.Div(content, className=class_name, **kwargs)
+
+
+def inline(*children, **kwargs):
+    """Controls side by side, vertically centred."""
+    return html.Div(list(children), className="icr-inline", **kwargs)
+
+
+def option_group(title, *children):
+    """A titled block of related options (used in Plot Options)."""
+    return html.Div([html.Div(title, className="icr-section-title"), *children], className="icr-option-group")
+
+
+def plot_card(header, graph_id, header_id=None, controls=None, card_id=None, style=None):
+    """A chart on a white card with its title (and optional selectors) above it."""
+    header_kwargs = {"id": header_id} if header_id else {}
+    children = []
+    if controls:
+        children.append(html.Div(controls, className="icr-plot-controls"))
+    children.append(html.Div(header, className="icr-plot-header", **header_kwargs))
+    children.append(dcc.Graph(id=graph_id, config=GRAPH_CONFIG))
+    card_kwargs = {"id": card_id} if card_id else {}
+    if style is not None:
+        card_kwargs["style"] = style
+    return html.Div(children, className="icr-plot-card", **card_kwargs)
+
+
 def layout():
     if not is_authenticated():
         return html.Div(["Please ", dcc.Link("login", href="/login"), " to access the app."])
 
     return html.Div(
         [
+            # ---------------------------------------------------------- header
             html.Div(
                 [
                     html.Div(
                         [
-                            html.Div("ZBT  /  TEST & ANALYSIS", className="icr-brand-kicker"),
-                            html.H3("ICR / TPR analysis", style={"margin": 0}),
-                            html.Div("Import data, configure the evaluation and compare results.", className="icr-page-subtitle"),
-                        ]
+                            html.Div("ZBT", className="icr-brand-mark"),
+                            html.Div(
+                                [
+                                    html.Div("Test & Analysis", className="icr-brand-kicker"),
+                                    html.H3("ICR / TPR Analysis"),
+                                    html.Div("Import data, configure the evaluation and compare results.", className="icr-page-subtitle"),
+                                ]
+                            ),
+                        ],
+                        className="icr-brand",
                     ),
                     dcc.Checklist(
                         id="icr_dark_mode",
@@ -786,50 +832,40 @@ def layout():
                         persistence=True,
                         persistence_type="local",
                         className="icr-darkmode-toggle",
-                        labelStyle={
-                            "display": "inline-flex",
-                            "alignItems": "center",
-                            "gap": "6px",
-                            "padding": "6px 12px",
-                            "border": "1px solid #ccd3dd",
-                            "borderRadius": "999px",
-                            "cursor": "pointer",
-                            "fontSize": "13px",
-                            "margin": 0,
-                        },
-                        inputStyle={"accentColor": "#3b82f6"},
                     ),
                 ],
                 className="icr-page-header",
-                style={
-                    "display": "flex",
-                    "justifyContent": "space-between",
-                    "alignItems": "center",
-                    "marginBottom": "16px",
-                },
             ),
+            # ---------------------------------------------------------- import
             html.Div(
                 [
-                    html.Div("Import", style={"fontWeight": "600", "marginBottom": "8px"}),
+                    html.Div("Import", className="icr-panel-title"),
                     html.Div(
                         [
                             # Left: manual groups and drag-and-drop uploads
                             html.Div(
                                 [
-                                    html.Div("Drag and Drop Import (Manual)", style={"fontWeight": "bold", "marginBottom": "10px"}),
+                                    html.Div("Drag and Drop Import (Manual)", className="icr-section-title"),
+                                    html.Div(
+                                        "Create a group, then drop the GDL files and measurements into its card.",
+                                        className="icr-hint",
+                                    ),
                                     html.Div(
                                         [
-                                            html.Label("Create group"),
-                                            dcc.Input(
-                                                id="icr_new_group_name",
-                                                type="text",
-                                                placeholder="e.g. sample_set_01",
-                                                style={"width": "260px", "marginRight": "10px"},
+                                            field(
+                                                "Create group",
+                                                dcc.Input(
+                                                    id="icr_new_group_name",
+                                                    type="text",
+                                                    placeholder="e.g. sample_set_01",
+                                                    style={"width": "100%"},
+                                                ),
+                                                grow=True,
                                             ),
-                                            html.Button("Add group", id="icr_add_group_btn", n_clicks=0),
-                                            html.Button("Clear all", id="icr_clear_all_btn", n_clicks=0, style={"marginLeft": "10px"}),
+                                            html.Button("Add group", id="icr_add_group_btn", n_clicks=0, className="icr-btn-primary"),
+                                            html.Button("Clear all", id="icr_clear_all_btn", n_clicks=0),
                                         ],
-                                        style={"display": "flex", "alignItems": "end", "gap": "10px", "flexWrap": "wrap"},
+                                        className="icr-row",
                                     ),
                                     html.Div(id="icr_action_msg", style={"marginTop": "8px"}),
                                     html.Div(
@@ -839,52 +875,57 @@ def layout():
                                                 id="icr_import_feedback_toggle",
                                                 n_clicks=0,
                                                 title="Expand to review the imported groups and text filenames",
-                                                style={"fontSize": "13px"},
+                                                className="icr-btn-ghost",
                                             ),
-                                            html.Div(id="icr_import_summary", style={"fontSize": "12px", "color": "#444", "marginTop": "6px"}),
+                                            html.Div(id="icr_import_summary", className="icr-hint", style={"margin": 0}),
                                         ],
-                                        style={"marginTop": "10px"},
+                                        className="icr-inline",
+                                        style={"marginTop": "12px", "flexWrap": "wrap"},
                                     ),
                                     html.Div(
                                         id="icr_import_feedback_container",
-                                        style={"display": "none", "marginTop": "10px"},
-                                        children=[
-                                            html.Div(
-                                                id="icr_group_cards_container",
-                                                style={"display": "flex", "flexWrap": "wrap"},
-                                            ),
-                                        ],
+                                        style={"display": "none", "marginTop": "12px"},
+                                        children=[html.Div(id="icr_group_cards_container")],
                                     ),
                                 ],
-                                style={"flex": "1", "minWidth": "340px", "paddingRight": "16px"},
+                                className="icr-split-col",
                             ),
-                            # Vertical separator between the two sections
-                            html.Div(className="icr-panel-divider", style={"width": "1px", "alignSelf": "stretch"}),
+                            html.Div(className="icr-panel-divider"),
                             # Right: folder import
                             html.Div(
                                 [
-                                    html.Div("Folder Import (Auto)", style={"fontWeight": "600", "marginBottom": "4px"}),
+                                    html.Div("Folder Import (Auto)", className="icr-section-title"),
                                     html.Div(
-                                        "Enter a folder path accessible to the application server, containing measurements and gdl-correction subfolders.",
-                                        style={"fontSize": "12px", "marginBottom": "8px"},
+                                        "Enter a folder path accessible to the application server, containing "
+                                        "measurements and gdl-correction subfolders.",
+                                        className="icr-hint",
                                     ),
                                     html.Div(
                                         [
-                                            dcc.Input(id="icr_folder_path", type="text", placeholder="Folder path", style={"flex": "1", "minWidth": "0"}),
+                                            field(
+                                                "Folder path",
+                                                dcc.Input(id="icr_folder_path", type="text", placeholder="e.g. D:\\ICR\\2024-05", style={"width": "100%"}),
+                                                grow=True,
+                                            ),
                                             html.Button("Scan folder", id="icr_scan_folder", n_clicks=0),
                                         ],
-                                        style={"display": "flex", "gap": "10px"},
+                                        className="icr-row",
                                     ),
                                     dcc.Store(id="icr_scanned_folder", storage_type="memory"),
-                                    dcc.Dropdown(id="icr_folder_measurements", options=[], value=[], multi=True, placeholder="Select measurements", style={"marginTop": "8px"}),
+                                    field(
+                                        "Measurements",
+                                        dcc.Dropdown(id="icr_folder_measurements", options=[], value=[], multi=True, placeholder="Scan a folder, then select measurements"),
+                                        style={"marginTop": "10px"},
+                                    ),
                                     html.Div(
                                         [
                                             html.Button("Select all", id="icr_folder_select_all", n_clicks=0),
-                                            html.Button("Import selected measurements", id="icr_import_folder", n_clicks=0),
+                                            html.Button("Import selected measurements", id="icr_import_folder", n_clicks=0, className="icr-btn-primary"),
                                         ],
-                                        style={"display": "flex", "gap": "10px", "marginTop": "8px"},
+                                        className="icr-row",
+                                        style={"marginTop": "10px"},
                                     ),
-                                    html.Div(id="icr_folder_message", style={"marginTop": "8px", "whiteSpace": "pre-wrap", "fontSize": "12px"}),
+                                    html.Div(id="icr_folder_message", style={"marginTop": "10px", "whiteSpace": "pre-wrap", "fontSize": "13px"}),
                                     html.Div(
                                         [
                                             html.Button(
@@ -892,31 +933,25 @@ def layout():
                                                 id="icr_folder_details_toggle",
                                                 n_clicks=0,
                                                 title="Expand to review the per-file import feedback",
-                                                style={"fontSize": "13px", "marginTop": "8px"},
+                                                className="icr-btn-ghost",
+                                                style={"marginTop": "10px"},
                                             ),
                                             html.Div(
                                                 id="icr_folder_details_container",
-                                                style={"display": "none", "marginTop": "6px", "whiteSpace": "pre-wrap", "fontSize": "12px", "maxHeight": "220px", "overflowY": "auto"},
+                                                className="icr-hint",
+                                                style={"display": "none", "marginTop": "8px", "whiteSpace": "pre-wrap", "maxHeight": "220px", "overflowY": "auto"},
                                                 children=[html.Div(id="icr_folder_details")],
                                             ),
                                         ]
                                     ),
                                 ],
-                                style={"flex": "1", "minWidth": "340px", "paddingLeft": "16px"},
+                                className="icr-split-col",
                             ),
                         ],
-                        style={"display": "flex", "alignItems": "stretch"},
+                        className="icr-split",
                     ),
                 ],
                 className="icr-analysis-panel",
-                style={
-                    "border": "1px solid #c9d8ea",
-                    "borderLeft": "4px solid #4a90d9",
-                    "borderRadius": "8px",
-                    "padding": "12px 16px",
-                    "marginBottom": "16px",
-                    "backgroundColor": "#eef4fb",
-                },
             ),
             dcc.Store(id="icr_groups_store", storage_type="memory", data=[]),
             dcc.Store(id="icr_average_groups", storage_type="memory", data={}),
@@ -928,99 +963,90 @@ def layout():
             dcc.Store(id="icr_separator_counter_store", storage_type="memory", data=0),
             dcc.Store(id="icr_group_colors_store", storage_type="memory", data={}),
             dcc.Store(id="icr_refresh_store", storage_type="memory", data=0),
+            # ------------------------------------------------- average measurements
             html.Div(
                 [
-                    html.Div("Average measurements", style={"fontWeight": "600", "marginBottom": "4px"}),
+                    html.Div("Average measurements", className="icr-panel-title"),
                     html.Div(
                         "Each measurement contributes equally at each pressure. Error bars show the standard deviation between measurements.",
-                        style={"fontSize": "12px", "marginBottom": "8px"},
+                        className="icr-hint",
                     ),
                     html.Div(
                         [
-                            dcc.Input(id="icr_average_name", type="text", placeholder="Name for averaged measurement", style={"flex": "1", "minWidth": "0"}),
-                            html.Button("Create average", id="icr_average_create", n_clicks=0),
+                            field(
+                                "Name",
+                                dcc.Input(id="icr_average_name", type="text", placeholder="Name for averaged measurement", style={"width": "100%"}),
+                                style={"flex": "1 1 220px"},
+                            ),
+                            field(
+                                "Measurements to average",
+                                dcc.Dropdown(id="icr_average_members", options=[], value=[], multi=True, placeholder="Select measurements to average"),
+                                style={"flex": "3 1 320px"},
+                            ),
+                            html.Button("Create average", id="icr_average_create", n_clicks=0, className="icr-btn-primary"),
                         ],
-                        style={"display": "flex", "gap": "10px", "marginBottom": "8px"},
+                        className="icr-row",
                     ),
-                    dcc.Dropdown(id="icr_average_members", options=[], value=[], multi=True, placeholder="Select measurements to average"),
                     html.Div(id="icr_average_message", style={"marginTop": "8px"}),
                 ],
                 className="icr-analysis-panel",
-                style={
-                    "border": "1px solid #c9d8ea",
-                    "borderLeft": "4px solid #4a90d9",
-                    "borderRadius": "8px",
-                    "padding": "12px 16px",
-                    "marginBottom": "16px",
-                    "backgroundColor": "#eef4fb",
-                },
             ),
+            # ---------------------------------------------------------- traces
             html.Div(
                 [
-                    html.H4("Trace Options", style={"marginTop": 0}),
+                    html.H4("Trace Options"),
                     html.Div(
                         [
-                            html.Label("Color scheme"),
-                            dcc.Dropdown(
-                                id="icr_color_scheme",
-                                options=[
-                                    {"label": "Default", "value": "default"},
-                                    {"label": "Plotly Bold", "value": "plotly_bold"},
-                                ],
-                                value="plotly_bold",
-                                clearable=False,
-                                style={"width": "220px"},
+                            field(
+                                "Color scheme",
+                                dcc.Dropdown(
+                                    id="icr_color_scheme",
+                                    options=[
+                                        {"label": "Default", "value": "default"},
+                                        {"label": "Plotly Bold", "value": "plotly_bold"},
+                                    ],
+                                    value="plotly_bold",
+                                    clearable=False,
+                                    style={"width": "200px"},
+                                ),
+                            ),
+                            field(
+                                "Plot meas. (all)",
+                                inline(
+                                    html.Button(
+                                        "Select all",
+                                        id="icr_series_show_all_btn",
+                                        n_clicks=0,
+                                        title="Tick 'Plot meas.' for every measurement",
+                                    ),
+                                    html.Button(
+                                        "Deselect all",
+                                        id="icr_series_hide_all_btn",
+                                        n_clicks=0,
+                                        title="Untick 'Plot meas.' for every measurement",
+                                    ),
+                                ),
+                            ),
+                            field(
+                                "Bar plot grouping",
+                                html.Button("Add separator", id="icr_add_separator_btn", n_clicks=0),
                             ),
                         ],
-                        style={"display": "flex", "flexDirection": "column", "marginBottom": "10px"},
+                        className="icr-row",
                     ),
                     html.Div(
-                        [
-                            html.Div("Name: legend label", style={"fontSize": "12px", "color": "#444"}),
-                            html.Div("Color: line color", style={"fontSize": "12px", "color": "#444"}),
-                            html.Div("Dash: line style", style={"fontSize": "12px", "color": "#444"}),
-                            html.Div("Width: line thickness", style={"fontSize": "12px", "color": "#444"}),
-                            html.Div("Opacity: line transparency", style={"fontSize": "12px", "color": "#444"}),
-                            html.Button("Add separator", id="icr_add_separator_btn", n_clicks=0),
-                            html.Div(
-                                [
-                                    html.Div("Plot meas. (all):", style={"fontSize": "12px", "color": "#444", "marginBottom": "2px"}),
-                                    html.Div(
-                                        [
-                                            html.Button(
-                                                "Select all",
-                                                id="icr_series_show_all_btn",
-                                                n_clicks=0,
-                                                title="Tick 'Plot meas.' for every measurement",
-                                            ),
-                                            html.Button(
-                                                "Deselect all",
-                                                id="icr_series_hide_all_btn",
-                                                n_clicks=0,
-                                                title="Untick 'Plot meas.' for every measurement",
-                                            ),
-                                        ],
-                                        style={"display": "flex", "gap": "8px"},
-                                    ),
-                                ],
-                                style={"display": "flex", "flexDirection": "column"},
-                            ),
-                        ],
-                        style={"display": "flex", "gap": "18px", "flexWrap": "wrap", "marginBottom": "8px"},
+                        "Name: legend label  ·  Color: line color  ·  Dash: line style  ·  Width: line thickness  ·  Opacity: line transparency",
+                        className="icr-hint",
+                        style={"margin": "12px 0"},
                     ),
                     html.Div(id="icr_series_controls"),
                 ],
                 className="icr-style-panel",
-                style={
-                    "border": "1px solid #ddd",
-                    "borderRadius": "8px",
-                    "padding": "12px",
-                    "marginBottom": "16px",
-                    "backgroundColor": "#fafafa",
-                },
             ),
+            # ------------------------------------------------------ GDL options
             html.Div(
                 [
+                    html.H4("GDL Options"),
                     html.Div(
                         [
                             html.Button(
@@ -1028,371 +1054,250 @@ def layout():
                                 id="icr_gdl_options_toggle",
                                 n_clicks=0,
                                 title="Expand to configure the GDL measurements per group",
-                                style={"fontSize": "13px"},
+                                className="icr-btn-ghost",
                             ),
-                            html.Div(id="icr_gdl_options_summary", style={"fontSize": "12px", "color": "#444", "marginTop": "6px"}),
-                        ]
+                            html.Div(id="icr_gdl_options_summary", className="icr-hint", style={"margin": 0}),
+                        ],
+                        className="icr-inline",
+                        style={"flexWrap": "wrap"},
                     ),
                     html.Div(
                         id="icr_gdl_options_container",
-                        style={"display": "none", "marginTop": "10px"},
+                        style={"display": "none", "marginTop": "12px"},
                         children=[
                             html.Div(
                                 "Per-group GDL measurement options: rename a group for the GDL plots, hide it from the plots, or pick the BoT / EoT colors. Click Update Plot to apply changes.",
-                                style={"fontSize": "12px", "color": "#444", "marginBottom": "8px"},
+                                className="icr-hint",
                             ),
                             html.Div(id="icr_gdl_options_controls"),
                         ],
                     ),
                 ],
                 className="icr-style-panel",
-                style={
-                    "border": "1px solid #ddd",
-                    "borderRadius": "8px",
-                    "padding": "12px",
-                    "marginBottom": "16px",
-                    "backgroundColor": "#fafafa",
-                },
             ),
+            # ----------------------------------------------------- plot options
             html.Div(
                 [
-                    html.Div("Plot Options", style={"fontWeight": "600", "marginBottom": "10px"}),
-            html.Div(
-                [
-                    html.Label("Legend position (x / y)"),
+                    html.Div("Plot Options", className="icr-panel-title"),
                     html.Div(
                         [
-                            dcc.Input(
-                                id="icr_legend_x",
-                                type="number",
-                                value=0.98,
-                                step=0.01,
-                                style={"width": "90px"},
+                            option_group(
+                                "Legend",
+                                field(
+                                    "Position (x / y)",
+                                    inline(
+                                        dcc.Input(id="icr_legend_x", type="number", value=0.98, step=0.01, style={"width": "100px"}),
+                                        dcc.Input(id="icr_legend_y", type="number", value=0.98, step=0.01, style={"width": "100px"}),
+                                    ),
+                                ),
+                                field(
+                                    "Preset",
+                                    dcc.RadioItems(
+                                        id="icr_legend_preset",
+                                        options=[
+                                            {"label": "beside plot", "value": "default"},
+                                            {"label": "top left", "value": "top_left"},
+                                            {"label": "top right", "value": "top_right"},
+                                        ],
+                                        value="default",
+                                        inline=True,
+                                    ),
+                                ),
+                                dcc.Checklist(
+                                    id="icr_hide_legend",
+                                    options=[{"label": "Hide legend", "value": "on"}],
+                                    value=[],
+                                    inline=True,
+                                ),
                             ),
-                            dcc.Input(
-                                id="icr_legend_y",
-                                type="number",
-                                value=0.98,
-                                step=0.01,
-                                style={"width": "90px"},
+                            option_group(
+                                "Y-axis",
+                                field(
+                                    "Label",
+                                    dcc.Input(id="icr_y_label", type="text", value="R_contact [mΩ·cm²]", style={"width": "100%"}),
+                                ),
+                                field(
+                                    "Y min / Y max",
+                                    inline(
+                                        dcc.Input(id="icr_y_min", type="number", placeholder="auto", style={"width": "100px"}),
+                                        dcc.Input(id="icr_y_max", type="number", placeholder="auto", style={"width": "100px"}),
+                                    ),
+                                ),
                             ),
-                            dcc.RadioItems(
-                                id="icr_legend_preset",
-                                options=[
-                                    {"label": "Preset: beside plot", "value": "default"},
-                                    {"label": "Preset: top left", "value": "top_left"},
-                                    {"label": "Preset: top right", "value": "top_right"},
-                                ],
-                                value="default",
-                                inline=True,
-                                style={"marginLeft": "12px"},
+                            option_group(
+                                "Line plots",
+                                field(
+                                    "Line-Plot Preset",
+                                    dcc.RadioItems(
+                                        id="icr_line_size_preset",
+                                        options=[
+                                            {"label": "Standard", "value": "default"},
+                                            {"label": "Large", "value": "large"},
+                                        ],
+                                        value="default",
+                                        inline=True,
+                                    ),
+                                ),
+                                field(
+                                    "Line plot (W × H)",
+                                    inline(
+                                        dcc.Input(id="icr_line_width", type="number", min=400, max=2000, step=50, value=800, style={"width": "100px"}),
+                                        dcc.Input(id="icr_line_height", type="number", min=300, max=2000, step=50, value=600, style={"width": "100px"}),
+                                    ),
+                                ),
                             ),
-                            dcc.Checklist(
-                                id="icr_hide_legend",
-                                options=[{"label": "Hide legend", "value": "on"}],
-                                value=[],
-                                inline=True,
+                            option_group(
+                                "Bar plots",
+                                field(
+                                    "Bar-Plot Preset",
+                                    dcc.RadioItems(
+                                        id="icr_bar_size_preset",
+                                        options=[
+                                            {"label": "Standard", "value": "default"},
+                                            {"label": "Large", "value": "large"},
+                                        ],
+                                        value="default",
+                                        inline=True,
+                                    ),
+                                ),
+                                field(
+                                    "Bar plot (W × H)",
+                                    inline(
+                                        dcc.Input(id="icr_bar_width", type="number", min=300, max=2000, step=50, value=800, style={"width": "100px"}),
+                                        dcc.Input(id="icr_bar_height", type="number", min=300, max=2000, step=50, value=600, style={"width": "100px"}),
+                                    ),
+                                ),
+                                html.Div(
+                                    [
+                                        dcc.Checklist(
+                                            id="icr_bar_no_gap",
+                                            options=[{"label": "No gap between separators", "value": "on"}],
+                                            value=[],
+                                        ),
+                                        dcc.Checklist(
+                                            id="icr_show_bar_labels",
+                                            options=[{"label": "Show bar values and errors", "value": "on"}],
+                                            value=["on"],
+                                        ),
+                                    ],
+                                    className="icr-stacked",
+                                ),
                             ),
-                            dcc.Checklist(
-                                id="icr_hide_titles",
-                                options=[{"label": "Hide graph titles", "value": "on"}],
-                                value=["on"],
-                                inline=True,
-                            ),
-                            dcc.Checklist(
-                                id="icr_hide_line_grid",
-                                options=[{"label": "Remove grid from line and bar plots", "value": "on"}],
-                                value=[],
-                                inline=True,
+                            option_group(
+                                "Display",
+                                html.Div(
+                                    [
+                                        dcc.Checklist(
+                                            id="icr_hide_titles",
+                                            options=[{"label": "Hide graph titles", "value": "on"}],
+                                            value=["on"],
+                                        ),
+                                        dcc.Checklist(
+                                            id="icr_hide_line_grid",
+                                            options=[{"label": "Remove grid from line and bar plots", "value": "on"}],
+                                            value=[],
+                                        ),
+                                        dcc.Checklist(
+                                            id="icr_show_average_points",
+                                            options=[{"label": "Averages: show individual measurement means", "value": "on"}],
+                                            value=[],
+                                        ),
+                                    ],
+                                    className="icr-stacked",
+                                ),
                             ),
                         ],
-                        style={"display": "flex", "gap": "8px", "alignItems": "center"},
+                        className="icr-option-grid",
                     ),
                 ],
-                style={"display": "flex", "flexDirection": "column", "gap": "6px", "marginBottom": "12px"},
-            ),
-        html.Div(
-            [
-                html.Div(
-                    [
-                        html.Div(
-                            [
-                                html.Label("Y-axis"),
-                                dcc.Input(
-                                    id="icr_y_label",
-                                    type="text",
-                                    value="R_contact [mΩ·cm²]",
-                                    style={"width": "220px"},
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Y min / Y max"),
-                                html.Div(
-                                    [
-                                        dcc.Input(id="icr_y_min", type="number", placeholder="auto", style={"width": "90px"}),
-                                        dcc.Input(id="icr_y_max", type="number", placeholder="auto", style={"width": "90px"}),
-                                    ],
-                                    style={"display": "flex", "gap": "6px"},
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Line-Plot Preset"),
-                                dcc.RadioItems(
-                                    id="icr_line_size_preset",
-                                    options=[
-                                        {"label": "Standard", "value": "default"},
-                                        {"label": "Large", "value": "large"},
-                                    ],
-                                    value="default",
-                                    inline=True,
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Line plot (W x H)"),
-                                html.Div(
-                                    [
-                                        dcc.Input(
-                                            id="icr_line_width",
-                                            type="number",
-                                            min=400,
-                                            max=2000,
-                                            step=50,
-                                            value=800,
-                                            style={"width": "90px"},
-                                        ),
-                                        dcc.Input(
-                                            id="icr_line_height",
-                                            type="number",
-                                            min=300,
-                                            max=2000,
-                                            step=50,
-                                            value=600,
-                                            style={"width": "90px"},
-                                        ),
-                                    ],
-                                    style={"display": "flex", "gap": "6px"},
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Bar-Plot Preset"),
-                                dcc.RadioItems(
-                                    id="icr_bar_size_preset",
-                                    options=[
-                                        {"label": "Standard", "value": "default"},
-                                        {"label": "Large", "value": "large"},
-                                    ],
-                                    value="default",
-                                    inline=True,
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Bar spacing"),
-                                dcc.Checklist(
-                                    id="icr_bar_no_gap",
-                                    options=[{"label": "No gap between separators", "value": "on"}],
-                                    value=[],
-                                    inline=True,
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Bar values and errors"),
-                                dcc.Checklist(
-                                    id="icr_show_bar_labels",
-                                    options=[{"label": "Show", "value": "on"}],
-                                    value=["on"],
-                                    inline=True,
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Average measurements"),
-                                dcc.Checklist(
-                                    id="icr_show_average_points",
-                                    options=[{"label": "Show individual measurement means", "value": "on"}],
-                                    value=[],
-                                    inline=True,
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                        html.Div(
-                            [
-                                html.Label("Bar plot (W x H)"),
-                                html.Div(
-                                    [
-                                        dcc.Input(
-                                            id="icr_bar_width",
-                                            type="number",
-                                            min=300,
-                                            max=2000,
-                                            step=50,
-                                            value=800,
-                                            style={"width": "90px"},
-                                        ),
-                                        dcc.Input(
-                                            id="icr_bar_height",
-                                            type="number",
-                                            min=300,
-                                            max=2000,
-                                            step=50,
-                                            value=600,
-                                            style={"width": "90px"},
-                                        ),
-                                    ],
-                                    style={"display": "flex", "gap": "6px"},
-                                ),
-                            ],
-                            style={"display": "flex", "flexDirection": "column"},
-                        ),
-                    ],
-                    style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "end"},
-                ),
-            ],
-            style={"marginBottom": "0"},
-        ),
-                ],
                 className="icr-analysis-panel",
-                style={
-                    "border": "1px solid #c9d8ea",
-                    "borderLeft": "4px solid #4a90d9",
-                    "borderRadius": "8px",
-                    "padding": "12px 16px",
-                    "marginBottom": "16px",
-                    "backgroundColor": "#eef4fb",
-                },
             ),
+            # ------------------------------------------------- analysis options
             html.Div(
                 [
-                    html.Div("Analysis Options", style={"fontWeight": "600", "marginBottom": "10px"}),
+                    html.Div("Analysis Options", className="icr-panel-title"),
                     html.Div(
                         [
-                            html.Div(
-                                [
-                                    html.Label("TPR (Needle)"),
-                                    dcc.RadioItems(
-                                        id="icr_calc_mode",
-                                        options=[
-                                            {"label": "yes", "value": "needle"},
-                                            {"label": "no", "value": "no_needle"},
-                                        ],
-                                        value="no_needle",
-                                        inline=True,
-                                    ),
-                                ],
-                                style={"display": "flex", "flexDirection": "column"},
+                            field(
+                                "TPR (Needle)",
+                                dcc.RadioItems(
+                                    id="icr_calc_mode",
+                                    options=[
+                                        {"label": "yes", "value": "needle"},
+                                        {"label": "no", "value": "no_needle"},
+                                    ],
+                                    value="no_needle",
+                                    inline=True,
+                                    style={"minHeight": "36px", "display": "flex", "alignItems": "center"},
+                                ),
                             ),
-                            html.Div(
-                                [
-                                    html.Label("Thermal Correction"),
-                                    dcc.RadioItems(
-                                        id="icr_thermo_correction",
-                                        options=[
-                                            {"label": "yes", "value": "yes"},
-                                            {"label": "no", "value": "no"},
-                                        ],
-                                        value="yes",
-                                        inline=True,
-                                    ),
-                                ],
-                                style={"display": "flex", "flexDirection": "column"},
+                            field(
+                                "Thermal Correction",
+                                dcc.RadioItems(
+                                    id="icr_thermo_correction",
+                                    options=[
+                                        {"label": "yes", "value": "yes"},
+                                        {"label": "no", "value": "no"},
+                                    ],
+                                    value="yes",
+                                    inline=True,
+                                    style={"minHeight": "36px", "display": "flex", "alignItems": "center"},
+                                ),
                             ),
-                            html.Div(
-                                [
-                                    html.Label("Bar pressure"),
-                                    dcc.Dropdown(
-                                        id="icr_bar_pressure",
-                                        options=[{"label": "10 bar", "value": 10}],
-                                        value=10,
-                                        clearable=False,
-                                        style={"width": "180px"},
-                                    ),
-                                ],
-                                style={"display": "flex", "flexDirection": "column"},
+                            field(
+                                "Bar pressure",
+                                dcc.Dropdown(
+                                    id="icr_bar_pressure",
+                                    options=[{"label": "10 bar", "value": 10}],
+                                    value=10,
+                                    clearable=False,
+                                    style={"width": "150px"},
+                                ),
                             ),
-                            html.Div(
-                                [
-                                    html.Label("Measurement area [cm²]"),
+                            field(
+                                "Measurement area [cm²]",
+                                dcc.Input(
+                                    id="icr_measurement_area",
+                                    type="number",
+                                    value=DEFAULT_MEASUREMENT_AREA_CM2,
+                                    min=0.01,
+                                    step=0.01,
+                                    style={"width": "140px"},
+                                ),
+                            ),
+                            field(
+                                "Fixed TPR [mΩ·cm²]",
+                                inline(
+                                    dcc.Checklist(
+                                        id="icr_fixed_tpr_enabled",
+                                        options=[{"label": "on", "value": "on"}],
+                                        value=["on"],
+                                    ),
                                     dcc.Input(
-                                        id="icr_measurement_area",
+                                        id="icr_fixed_tpr",
                                         type="number",
-                                        value=DEFAULT_MEASUREMENT_AREA_CM2,
-                                        min=0.01,
-                                        step=0.01,
+                                        value=0,
+                                        min=0,
+                                        step=0.1,
                                         style={"width": "120px"},
                                     ),
-                                ],
-                                style={"display": "flex", "flexDirection": "column"},
+                                ),
                             ),
-                            html.Div(
-                                [
-                                    html.Label("Fixed TPR [mΩ·cm²]"),
-                                    html.Div(
-                                        [
-                                            dcc.Checklist(
-                                                id="icr_fixed_tpr_enabled",
-                                                options=[{"label": "on", "value": "on"}],
-                                                value=["on"],
-                                                inputStyle={"accentColor": "#5fae5f", "marginRight": "4px"},
-                                                labelStyle={"fontSize": "12px"},
-                                            ),
-                                            dcc.Input(
-                                                id="icr_fixed_tpr",
-                                                type="number",
-                                                value=0,
-                                                min=0,
-                                                step=0.1,
-                                                style={"width": "110px"},
-                                            ),
-                                        ],
-                                        style={"display": "flex", "gap": "8px", "alignItems": "center"},
-                                    ),
-                                ],
-                                style={"display": "flex", "flexDirection": "column"},
-                            ),
-                            html.Div(
+                            field(
+                                "Total Resistance",
                                 dcc.Checklist(
                                     id="icr_total_gdl_correction",
                                     options=[{"label": "Total-GDL", "value": "on"}],
                                     value=[],
-                                    inputStyle={"accentColor": "#5fae5f", "marginRight": "6px"},
-                                    labelStyle={"fontWeight": "600"},
-                                    style={"display": "flex", "alignItems": "center", "height": "100%"},
+                                    style={"minHeight": "36px", "display": "flex", "alignItems": "center"},
                                 ),
-                                style={"display": "flex", "flexDirection": "column", "justifyContent": "center"},
                             ),
                         ],
-                        style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "end"},
+                        className="icr-row",
+                        style={"gap": "14px 28px"},
                     ),
                 ],
                 className="icr-analysis-panel",
-                style={
-                    "border": "1px solid #c9e5c9",
-                    "borderLeft": "4px solid #5fae5f",
-                    "borderRadius": "8px",
-                    "padding": "12px 16px",
-                    "marginBottom": "16px",
-                    "backgroundColor": "#f0f8f0",
-                },
             ),
             html.Div(
                 [
@@ -1402,233 +1307,100 @@ def layout():
                         n_clicks=0,
                         className="icr-update-button",
                     ),
-                    html.Div(id="icr_status_message", style={"marginTop": "10px", "color": "#444"}),
+                    html.Div(id="icr_status_message"),
                 ],
-                style={"display": "flex", "flexDirection": "column", "alignItems": "flex-start", "marginBottom": "16px"},
+                className="icr-update-bar",
             ),
-        # ICR row: line plot left, bar plot right
-        html.Div(
-            [
-                html.Div(
-                    [
-                        html.Div("ICR vs. Pressure", id="icr_line_plot_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
+            # ------------------------------------------------------------ plots
+            html.Div("Results", className="icr-section-heading"),
+            # ICR row: line plot left, bar plot right
+            html.Div(
+                [
+                    plot_card("ICR vs. Pressure", "icr_plot", header_id="icr_line_plot_header"),
+                    plot_card("ICR @ 10 bar", "icr_bar_plot", header_id="icr_bar_plot_header"),
+                ],
+                className="icr-plot-row",
+            ),
+            # Total resistance row
+            html.Div(
+                [
+                    plot_card("Total Resistance", "icr_total_line_plot", header_id="icr_total_line_header"),
+                    plot_card("Total Resistance @ 10 bar", "icr_total_bar_plot", header_id="icr_total_bar_header"),
+                ],
+                className="icr-plot-row",
+            ),
+            # TPR row (needle mode only)
+            html.Div(
+                [
+                    plot_card("TPR vs. Pressure", "icr_needle_line_plot"),
+                    plot_card("TPR", "icr_needle_bar_plot"),
+                ],
+                id="icr_needle_bar_container",
+                className="icr-plot-row",
+                style={"display": "none"},
+            ),
+            # GDL row
+            html.Div(
+                [
+                    plot_card("GDL Resistance", "icr_gdl_line_plot"),
+                    plot_card("GDL Resistance @ 10 bar", "icr_gdl_bar_plot", header_id="icr_gdl_bar_header"),
+                ],
+                className="icr-plot-row",
+            ),
+            html.Div("Cycle analysis", className="icr-section-heading"),
+            html.Div(
+                [
+                    plot_card(
+                        "ICR by cycle",
+                        "icr_cycle_icr_plot",
+                        header_id="icr_cycle_icr_header",
+                        controls=field(
+                            "Cycle measurement",
+                            dcc.Dropdown(
+                                id="icr_cycle_measurement",
+                                options=[],
+                                value=None,
+                                clearable=False,
+                                placeholder="Select a measurement",
+                                style={"width": "420px"},
+                            ),
                         ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-                html.Div(
-                    [
-                        html.Div("ICR @ 10 bar", id="icr_bar_plot_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_bar_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
+                    ),
+                    plot_card(
+                        "ICR by current",
+                        "icr_current_density_plot",
+                        header_id="icr_current_density_header",
+                        controls=field(
+                            "Cycle for current plot",
+                            dcc.Dropdown(
+                                id="icr_current_cycle",
+                                options=[],
+                                value=None,
+                                clearable=False,
+                                placeholder="Select a cycle",
+                                style={"width": "220px"},
+                            ),
                         ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-            ],
-            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
-        ),
-        # Total resistance row: line plot left, bar plot right
-        html.Div(
-            [
-                html.Div(
-                    [
-                        html.Div("Total Resistance", id="icr_total_line_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_total_line_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-                html.Div(
-                    [
-                        html.Div("Total Resistance @ 10 bar", id="icr_total_bar_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_total_bar_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-            ],
-            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
-        ),
-        # TPR row: line plot left, bar plot right (needle mode only)
-        html.Div(
-            [
-                html.Div(
-                    [
-                        html.Div("TPR vs. Pressure", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_needle_line_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-                html.Div(
-                    [
-                        html.Div("TPR", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_needle_bar_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-            ],
-            id="icr_needle_bar_container",
-            style={"display": "none", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
-        ),
-        # GDL row: line plot left, bar plot right
-        html.Div(
-            [
-                html.Div(
-                    [
-                        html.Div("GDL Resistance", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_gdl_line_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-                html.Div(
-                    [
-                        html.Div("GDL Resistance @ 10 bar", id="icr_gdl_bar_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_gdl_bar_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-            ],
-            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
-        ),
-        html.Div(
-            [
-                html.Div(
-                    [
-                        html.Label("Cycle measurement"),
-                        dcc.Dropdown(
-                            id="icr_cycle_measurement",
-                            options=[],
-                            value=None,
-                            clearable=False,
-                            placeholder="Select a measurement",
-                            style={"width": "420px", "marginBottom": "8px"},
-                        ),
-                        html.Div("ICR by cycle", id="icr_cycle_icr_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_cycle_icr_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-                html.Div(
-                    [
-                        html.Label("Cycle for current plot"),
-                        dcc.Dropdown(
-                            id="icr_current_cycle",
-                            options=[],
-                            value=None,
-                            clearable=False,
-                            placeholder="Select a cycle",
-                            style={"width": "220px", "marginBottom": "8px"},
-                        ),
-                        html.Div("ICR by current", id="icr_current_density_header", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_current_density_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    style={"flex": "1", "minWidth": "420px", "display": "flex", "flexDirection": "column", "alignItems": "center"},
-                ),
-                html.Div(
-                    [
-                        html.Div("TPR by current", className="icr-plot-header"),
-                        dcc.Graph(
-                            id="icr_tpr_current_plot",
-                            config={
-                                "displaylogo": False,
-                                "editable": True,
-                                "toImageButtonOptions": {"format": "svg"},
-                            },
-                        ),
-                    ],
-                    id="icr_tpr_current_container",
-                    style={"flex": "1", "minWidth": "420px", "display": "none", "flexDirection": "column", "alignItems": "center"},
-                ),
-            ],
-            style={"display": "flex", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
-        ),
-        html.Div(
-            [
-                html.Div("TPR by cycle", className="icr-plot-header"),
-                dcc.Graph(
-                    id="icr_cycle_tpr_plot",
-                    config={
-                        "displaylogo": False,
-                        "editable": True,
-                        "toImageButtonOptions": {"format": "svg"},
-                    },
-                ),
-            ],
-            id="icr_cycle_tpr_container",
-            style={"display": "none", "flexDirection": "column", "alignItems": "center", "marginBottom": "28px"},
-        ),
-    ],
-    id="icr_page_root",
-    className="icr-page",
-    style={"backgroundColor": "white", "padding": "20px"},
-)
+                    ),
+                    plot_card(
+                        "TPR by current",
+                        "icr_tpr_current_plot",
+                        card_id="icr_tpr_current_container",
+                        style={"display": "none"},
+                    ),
+                ],
+                className="icr-plot-row",
+            ),
+            html.Div(
+                plot_card("TPR by cycle", "icr_cycle_tpr_plot"),
+                id="icr_cycle_tpr_container",
+                className="icr-plot-row",
+                style={"display": "none"},
+            ),
+        ],
+        id="icr_page_root",
+        className="icr-page",
+    )
 
 
 @callback(Output("icr_page_root", "className"), Input("icr_dark_mode", "value"))
@@ -1826,13 +1598,13 @@ def add_group(n_clicks, new_name, groups):
     safe = sanitize_group_name(new_name)
 
     if not safe:
-        return groups, html.Div("Please provide a valid group name.", style={"color": "crimson"})
+        return groups, html.Div("Please provide a valid group name.", className="icr-msg-error")
     if safe in groups:
         return groups, html.Div(f"Group '{safe}' already exists.", style={"color": "#555"})
 
     groups.append(safe)
     groups = sorted(set(groups))
-    return groups, html.Div(f"Created group '{safe}'.", style={"color": "green"})
+    return groups, html.Div(f"Created group '{safe}'.", className="icr-msg-success")
 
 
 @callback(
@@ -1846,7 +1618,7 @@ def add_group(n_clicks, new_name, groups):
     prevent_initial_call=True,
 )
 def clear_all(n_clicks):
-    return [], {}, {}, {}, 0, html.Div("Cleared groups, uploads and styles (in-memory).", style={"color": "#333"})
+    return [], {}, {}, {}, 0, html.Div("Cleared groups, uploads and styles (in-memory).", className="icr-hint")
 
 
 @callback(
@@ -1864,7 +1636,9 @@ def handle_group_upload(all_contents, all_filenames, all_ids, uploads_store, ref
     uploads_store = uploads_store or {}
     refresh_counter = int(refresh_counter or 0)
 
-    if not all_contents:
+    # Re-rendering the group cards fires this callback with empty uploads:
+    # that is not a failed upload, so leave the message alone.
+    if not all_contents or all(contents is None for contents in all_contents):
         return no_update, no_update, no_update
 
     messages = []
@@ -1909,9 +1683,9 @@ def handle_group_upload(all_contents, all_filenames, all_ids, uploads_store, ref
                 any_saved = True
 
     if not any_saved:
-        return no_update, no_update, html.Div("No files added.", style={"color": "crimson"})
+        return no_update, no_update, html.Div("No files added.", className="icr-msg-error")
 
-    return uploads_store, refresh_counter + 1, html.Div(" | ".join(messages), style={"color": "#333"})
+    return uploads_store, refresh_counter + 1, html.Div(" | ".join(messages), className="icr-hint")
 
 
 @callback(
@@ -2016,7 +1790,6 @@ def render_gdl_options(groups, uploads_store, _refresh, options):
                                     id={"type": "icr_gdl_visible", "group": group},
                                     options=[{"label": "Plot in GDL plots", "value": "on"}],
                                     value=["on"] if opts.get("visible", True) else [],
-                                    inputStyle={"accentColor": "#3b82f6", "marginRight": "6px"},
                                 ),
                                 style={"display": "flex", "alignItems": "center"},
                             ),
@@ -2050,7 +1823,7 @@ def render_gdl_options(groups, uploads_store, _refresh, options):
                         style={"display": "flex", "gap": "18px", "flexWrap": "wrap", "alignItems": "end", "marginTop": "8px"},
                     ),
                 ],
-                style={"border": "1px solid #ddd", "borderRadius": "6px", "padding": "8px 12px", "marginBottom": "8px", "backgroundColor": "#fff"},
+                className="icr-gdl-card",
             )
         )
     if shown_groups:
@@ -2631,16 +2404,7 @@ def update_plot(
                             style={"display": "flex", "flexDirection": "column", "gap": "4px"},
                         ),
                     ],
-                    style={
-                        "display": "flex",
-                        "gap": "12px",
-                        "alignItems": "center",
-                        "padding": "10px",
-                        "marginBottom": "10px",
-                        "border": "1px dashed #bbb",
-                        "borderRadius": "6px",
-                        "background": "#f2f2f2",
-                    },
+                    className="icr-separator-card",
                 )
             )
             bar_fig.add_trace(
@@ -2708,7 +2472,7 @@ def update_plot(
                 [
                     html.Div(
                         [
-                            swatch(background),
+                            swatch(styles.get("color")),
                             html.Span(f" {filename}"),
                             html.Span(
                                 f" (GDL correction: {gdl_names})",
@@ -3333,10 +3097,10 @@ def update_plot(
                 chart.update_yaxes(range=y_range)
         return (
             controls, style_store, series_order_store, fig, bar_fig, pressure_options,
-            needle_bar_fig, needle_line_fig, {"display": "flex" if use_needle else "none", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
+            needle_bar_fig, needle_line_fig, {"display": "flex" if use_needle else "none"},
             gdl_line_fig, gdl_bar_fig, total_line_fig, total_bar_fig,
             cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
-            {"display": "block" if use_needle else "none"}, message,
+            {"display": "flex" if use_needle else "none"}, message,
             f"{icr_name} @ {bar_pressure:g} bar",
             f"GDL Resistance @ {bar_pressure:g} bar",
             f"{total_name} @ {bar_pressure:g} bar",
@@ -3345,7 +3109,7 @@ def update_plot(
             f"{icr_name} by cycle",
             f"{icr_name} by current",
             tpr_current_fig,
-            {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+            {"display": "flex" if use_needle else "none"},
         )
 
     fig.update_layout(
@@ -3441,10 +3205,10 @@ def update_plot(
     message = " | ".join(errors) if errors else ""
     return (
         controls, style_store, series_order_store, fig, bar_fig, pressure_options,
-        needle_bar_fig, needle_line_fig, {"display": "flex" if use_needle else "none", "gap": "24px", "flexWrap": "wrap", "marginBottom": "28px"},
+        needle_bar_fig, needle_line_fig, {"display": "flex" if use_needle else "none"},
         gdl_line_fig, gdl_bar_fig, total_line_fig, total_bar_fig,
         cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
-        {"display": "block" if use_needle else "none"}, message,
+        {"display": "flex" if use_needle else "none"}, message,
         f"{icr_name} @ {bar_pressure:g} bar",
         f"GDL Resistance @ {bar_pressure:g} bar",
         f"{total_name} @ {bar_pressure:g} bar",
@@ -3453,5 +3217,5 @@ def update_plot(
         f"{icr_name} by cycle",
         f"{icr_name} by current",
         tpr_current_fig,
-        {"flex": "1", "minWidth": "420px", "display": "flex" if use_needle else "none", "flexDirection": "column", "alignItems": "center"},
+        {"display": "flex" if use_needle else "none"},
     )
