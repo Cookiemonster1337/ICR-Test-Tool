@@ -55,6 +55,23 @@ All input files are the measurement exports in the original instrument format:
 
 The app computes **GDL-corrected specific contact resistance** (ICR) by subtracting the gas-diffusion-layer baseline measured before and after each measurement. It also computes **TPR** (through-plane resistance = Total Resistance − GDL correction) and, in needle mode, the **Bulk Resistance** from the needle measurement, optionally with **thermal correction**.
 
+## Calculations
+
+With voltages U in mV, the current I in mA and the **Measurement area** A from Analysis Options (U / I is in Ω, × 1000 gives mΩ):
+
+| Quantity | Formula | Unit |
+|---|---|---|
+| Total Resistance | `R_total = U_total / I · A` | mΩ·cm² |
+| GDL correction | `R_GDL = mean(U_total / I)` over the GDL files before and after the measurement, `· A` | mΩ·cm² |
+| TPR | `R_TPR = R_total − R_GDL` | mΩ·cm² |
+| Bulk Resistance (needle mode) | `R_bulk = U_needle / I · A` | mΩ·cm² |
+| ICR | `ICR = (R_total − R_GDL − R_bulk) / 2` | mΩ·cm² |
+
+- `R_bulk` in the ICR formula is the measured needle value in needle mode, or the **Fixed Bulk Resistance** when that is switched on (it then replaces the needle value), or 0 when neither applies.
+- With **Thermal Correction = yes**, the thermally corrected voltages (`U_total_th`, `U_needle_th`) are used everywhere instead of the raw ones (`U_total raw`, `U_needle raw`), including for the GDL correction.
+- Each measurement point is matched to the GDL value at the same pressure (rounded to 1 bar). Without the needle, the current must also match, rounded to the nearest 100 mA, so small current drift does not drop points.
+- Each point is calculated first; the plotted value is the mean of all points at a pressure, and the error bar is their standard deviation.
+
 ## Dashboard overview
 
 ### Header
@@ -76,7 +93,7 @@ Located directly above the plots (below Plot Options). All calculation inputs in
 - **Thermal Correction: yes / no** — applies the thermal correction to the voltages used for ICR, TPR and Bulk Resistance (default: *yes*).
 - **Bar pressure** — the pressure value extracted for the bar plots.
 - **Measurement area [cm²]** — the area every specific resistance is multiplied by: Total Resistance, TPR, Bulk Resistance and ICR (default 4.15 cm²).
-- **Fixed Bulk Resistance [mΩ·cm²]** — togglable via an *on* checkbox (the value input is disabled when off). Bulk Resistance (Needle) = no: **on** by default — ICR, Total Resistance and TPR are corrected by this value ÷2. Bulk Resistance (Needle) = yes: **off** by default; when switched on, the entered value **replaces the measured needle bulk resistance** for the ICR correction (the needle voltage is no longer subtracted from the stack resistance; the fixed value is applied as ÷2 instead), while the Bulk Resistance plots keep showing the measured needle values. The checkbox resets to its per-mode default whenever the Bulk Resistance (Needle) mode is switched.
+- **Fixed Bulk Resistance [mΩ·cm²]** — togglable via an *on* checkbox (the value input is disabled when off). Bulk Resistance (Needle) = no: **on** by default — ICR is corrected by this value ÷2 (Total Resistance and TPR are never bulk-corrected). Bulk Resistance (Needle) = yes: **off** by default; when switched on, the entered value **replaces the measured needle bulk resistance** for the ICR correction (the needle voltage is no longer subtracted from the stack resistance; the fixed value is applied as ÷2 instead), while the Bulk Resistance plots keep showing the measured needle values. The checkbox resets to its per-mode default whenever the Bulk Resistance (Needle) mode is switched.
 
 ### Import
 Two ways to bring data in, side by side:

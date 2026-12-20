@@ -439,6 +439,18 @@ def read_project(file_name: str) -> Dict:
     return payload
 
 
+GDL_CURRENT_STEP_MA = 100
+
+
+def gdl_current_step(current_ma: pd.Series) -> pd.Series:
+    """Current rounded to the nearest 100 mA, used to match points to the GDL.
+
+    Matching on the exact current (1 mA) silently dropped points whose actual
+    current drifted by a few mA between the GDL and the sample measurement.
+    """
+    return (current_ma / GDL_CURRENT_STEP_MA).round() * GDL_CURRENT_STEP_MA
+
+
 def compute_gdl_avg(
     df_gdl1: pd.DataFrame,
     df_gdl2: pd.DataFrame,
@@ -454,7 +466,7 @@ def compute_gdl_avg(
         df["R_ges"] = df[total_col] / df["I_act/ mA"]
         df["p_rounded"] = df["p_sample_act / bar"].round()
         if not use_needle:
-            df["i_rounded"] = df["I_act/ mA"].round()
+            df["i_rounded"] = gdl_current_step(df["I_act/ mA"])
 
     df_gdl = pd.concat([df_gdl1, df_gdl2], ignore_index=True)
     if use_needle:
@@ -504,7 +516,7 @@ def compute_measurement_summary(
             df_data["U_diff"] = df_data[total_col] - df_data[needle_col]
         df_data["Rges"] = (df_data["U_diff"] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
     else:
-        df_data["i_rounded"] = df_data["I_act/ mA"].round()
+        df_data["i_rounded"] = gdl_current_step(df_data["I_act/ mA"])
         df_data = df_data.merge(gdl_avg, on=["p_rounded", "i_rounded"], how="left")
         df_data["Rges"] = (df_data[total_col] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
     # ICR = (Total - GDL - Bulk) / 2, times the measurement area defined in
@@ -514,12 +526,9 @@ def compute_measurement_summary(
         # Fixed bulk-resistance correction: same effect as the measured needle
         # (R_needle is subtracted from the stack resistance, so ICR drops by R_bulk/2).
         df_data["R_contact [mOhm*cm2]"] = df_data["R_contact [mOhm*cm2]"] - fixed_tpr / 2
-    # Total measured resistance (voltage / current), same specific units as the
-    # ICR and bulk-resistance plots; corrected by the fixed bulk resistance like
-    # the ICR values.
+    # Total Resistance = U / I, times the measurement area. Not corrected by any
+    # bulk resistance (measured or fixed): that correction only applies to ICR.
     df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * measurement_area * 1000
-    if fixed_tpr_enabled and fixed_tpr:
-        df_data["R_total [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - fixed_tpr / 2
     # TPR (through-plane resistance) = Total Resistance - GDL correction, i.e.
     # the GDL average resistance subtracted point by point in the same units.
     df_data["R_tpr [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - df_data["R_ges_avg"] * measurement_area * 1000
