@@ -4,13 +4,45 @@ A standalone Dash app for analyzing **interconnect contact resistance (ICR)**, *
 
 ## Starting the app
 
+### Windows app (no Python needed)
+
+1. Download `ICR-TPR-Analysis-<version>-windows.zip`: from the repository's **Releases** page, or for any build from the **Actions** tab → *Build Windows app* → a run → *Artifacts*.
+2. Unzip the whole folder (not inside the zip) and double-click **`ICR-TPR-Analysis.exe`**.
+3. A console window opens and the app opens in the default browser. Keep the console open while working; closing it stops the app.
+
+On the first start Windows may show *"Windows protected your PC"* because the program is not code-signed: click *More info* → *Run anyway*. The `README.txt` inside the zip explains this for end users.
+
+### From source (Python)
+
 From the repository root:
 
 ```powershell
 .venv\Scripts\python.exe ICR-App\app.py
 ```
 
-Then open **http://127.0.0.1:8051** in your browser. (The main web app runs on port 8050, so both can run at the same time.)
+The app opens **http://127.0.0.1:8051** in your browser. If 8051 is taken it uses the next free port (8052, …) and prints the address in the console. (The main web app runs on port 8050, so both can run at the same time.)
+
+Optional environment variables: `ICR_PORT` (use exactly this port), `ICR_NO_BROWSER=1` (do not open the browser), `ICR_PROJECTS_DIR` (see [Projects](#projects)).
+
+### Building the Windows app
+
+The GitHub Actions workflow `.github/workflows/build-windows.yml` builds the app on Windows whenever the app changes, starts it once as a smoke test and uploads the zip as a run artifact (kept 30 days). To publish a version for colleagues, push a tag:
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+This creates a GitHub release `v1.0.0` with the zip attached. The workflow can also be started by hand with *Run workflow* on the Actions tab.
+
+To build locally on Windows instead:
+
+```powershell
+.venv\Scripts\pip.exe install -r requirements.txt "pyinstaller>=6.10"
+.venv\Scripts\pyinstaller.exe ICR-App\ICR-TPR-Analysis.spec --noconfirm
+```
+
+The result is `dist\ICR-TPR-Analysis\` (the `.exe` plus an `_internal` folder; hand out the whole folder). The build recipe is `ICR-App/ICR-TPR-Analysis.spec`; it bundles the `assets` folder (theme, Montserrat fonts, icon).
 
 ## Data format
 

@@ -1,0 +1,104 @@
+name: Build Windows app
+
+# Builds the standalone ICR / TPR Analysis app (ICR-TPR-Analysis.exe) on
+# Windows, checks that it starts and serves its files, and uploads it as a zip.
+#   - every push that changes the app: zip under the run's "Artifacts"
+#   - a pushed tag like v1.0.0: additionally a GitHub release with the zip
+#   - "Run workflow" button on the Actions tab: build on demand
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths:
+      - "ICR-App/**"
+      - "requirements.txt"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pyinstaller>=6.10"
+
+      - name: Build
+        run: pyinstaller ICR-App/ICR-TPR-Analysis.spec --noconfirm
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:ICR_NO_BROWSER = "1"
+          $env:ICR_PORT = "8051"
+          $env:ICR_PROJECTS_DIR = Join-Path $env:RUNNER_TEMP "icr-projects"
+          $log = Join-Path $env:RUNNER_TEMP "app.log"
+          $err = Join-Path $env:RUNNER_TEMP "app.err"
+          $app = Start-Process -FilePath "dist\ICR-TPR-Analysis\ICR-TPR-Analysis.exe" `
+            -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+          try {
+            $up = $false
+            for ($i = 0; $i -lt 90 -and -not $up; $i++) {
+              Start-Sleep -Seconds 1
+              if ($app.HasExited) { break }
+              try {
+                $up = (Invoke-WebRequest "http://127.0.0.1:8051/" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200
+              } catch { }
+            }
+            if (-not $up) { throw "The app did not start." }
+            foreach ($path in "/assets/icr-theme.css",
+                              "/assets/fonts/montserrat-latin-600-normal.woff2",
+                              "/assets/favicon.ico",
+                              "/_dash-layout",
+                              "/_dash-dependencies") {
+              $r = Invoke-WebRequest "http://127.0.0.1:8051$path" -UseBasicParsing -TimeoutSec 10
+              Write-Host "$($r.StatusCode) $path ($($r.RawContentLength) bytes)"
+            }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Write-Host "--- app output ---"
+            Get-Content $log, $err -ErrorAction SilentlyContinue
+          }
+
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $version = "${{ github.ref_name }}" }
+          else { $version = "${{ github.sha }}".Substring(0, 7) }
+          Copy-Item "ICR-App\packaging\README.txt" "dist\ICR-TPR-Analysis\README.txt"
+          $zip = "ICR-TPR-Analysis-$version-windows.zip"
+          Compress-Archive -Path "dist\ICR-TPR-Analysis" -DestinationPath $zip
+          $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+          Write-Host "$zip ($size MB)"
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ICR-TPR-Analysis-windows
+          path: ${{ steps.package.outputs.zip }}
+          # The file is already a zip; do not compress it again.
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" "${{ steps.package.outputs.zip }}"
+          --title "ICR / TPR Analysis ${{ github.ref_name }}"
+          --notes "Windows app: download the zip, unzip it and double-click ICR-TPR-Analysis.exe. See README.txt inside the zip."

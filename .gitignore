@@ -26,6 +26,7 @@ Desktop.ini
 build/
 dist/
 *.spec
+!ICR-App/ICR-TPR-Analysis.spec
 
 # Logs / temp
 *.log
