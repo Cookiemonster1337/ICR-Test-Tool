@@ -51,7 +51,7 @@ All input files are the measurement exports in the original instrument format:
 - Plain-text, **tab-separated**, encoded **cp1252**, with **decimal commas** (e.g. `4,150`).
 - Required columns: `I_act/ mA`, `p_sample_act / bar`, `measuring area / cm2`.
 - For automatic folder import, files must additionally contain `date` and `time` columns (used to match measurements to GDL-correction files).
-- If a file has no `measuring area / cm2` value, the default of **4.15 cm²** is used.
+- The file's `measuring area / cm2` value is shown on each series card for reference. All calculations use the **Measurement area** from Analysis Options (default **4.15 cm²**).
 
 The app computes **GDL-corrected specific contact resistance** (ICR) by subtracting the gas-diffusion-layer baseline measured before and after each measurement. It also computes **TPR** (through-plane resistance = Total Resistance − GDL correction) and, in needle mode, the **Bulk Resistance** from the needle measurement, optionally with **thermal correction**.
 
@@ -75,7 +75,7 @@ Located directly above the plots (below Plot Options). All calculation inputs in
 - **Bulk Resistance (Needle): yes / no** — enables the needle-based bulk-resistance analysis and all Bulk Resistance plots (default: *no*).
 - **Thermal Correction: yes / no** — applies the thermal correction to the voltages used for ICR, TPR and Bulk Resistance (default: *yes*).
 - **Bar pressure** — the pressure value extracted for the bar plots.
-- **Measurement area [cm²]** — override for the specific-resistance calculation.
+- **Measurement area [cm²]** — the area every specific resistance is multiplied by: Total Resistance, TPR, Bulk Resistance and ICR (default 4.15 cm²).
 - **Fixed Bulk Resistance [mΩ·cm²]** — togglable via an *on* checkbox (the value input is disabled when off). Bulk Resistance (Needle) = no: **on** by default — ICR, Total Resistance and TPR are corrected by this value ÷2. Bulk Resistance (Needle) = yes: **off** by default; when switched on, the entered value **replaces the measured needle bulk resistance** for the ICR correction (the needle voltage is no longer subtracted from the stack resistance; the fixed value is applied as ÷2 instead), while the Bulk Resistance plots keep showing the measured needle values. The checkbox resets to its per-mode default whenever the Bulk Resistance (Needle) mode is switched.
 
 ### Import

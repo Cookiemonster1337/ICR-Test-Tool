@@ -507,7 +507,9 @@ def compute_measurement_summary(
         df_data["i_rounded"] = df_data["I_act/ mA"].round()
         df_data = df_data.merge(gdl_avg, on=["p_rounded", "i_rounded"], how="left")
         df_data["Rges"] = (df_data[total_col] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
-    df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * df_data["measuring area / cm2"] * 1000
+    # ICR = (Total - GDL - Bulk) / 2, times the measurement area defined in
+    # Analysis Options (the same area as Total, TPR and Bulk Resistance).
+    df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * measurement_area * 1000
     if fixed_tpr_enabled and fixed_tpr:
         # Fixed bulk-resistance correction: same effect as the measured needle
         # (R_needle is subtracted from the stack resistance, so ICR drops by R_bulk/2).
