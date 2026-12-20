@@ -580,11 +580,16 @@ def compute_measurement_summary(
     return df_grouped
 
 
-def compute_gdl_plot_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """Return the measured GDL resistance in mOhm, grouped by pressure."""
+def compute_gdl_plot_summary(df: pd.DataFrame, thermo_correction: bool = True) -> pd.DataFrame:
+    """Return the measured GDL resistance in mOhm, grouped by pressure.
+
+    Uses the same voltage column as the calculations (thermally corrected or
+    raw, depending on the Thermal Correction option).
+    """
+    total_col, _ = get_voltage_columns(thermo_correction)
     df = df.copy()
     df["p_rounded"] = df["p_sample_act / bar"].round()
-    df["R_gdl [mOhm]"] = df["U_total raw/ mV"] / df["I_act/ mA"] * 1000
+    df["R_gdl [mOhm]"] = df[total_col] / df["I_act/ mA"] * 1000
     return (
         df.groupby("p_rounded")
         .agg(mean=("R_gdl [mOhm]", "mean"), std=("R_gdl [mOhm]", "std"))
@@ -772,8 +777,8 @@ def collect_measurements(
         try:
             df_gdl1 = read_tabular_bytes(decode_dcc_upload(gdl_before["contents"]))
             df_gdl2 = read_tabular_bytes(decode_dcc_upload(gdl_after["contents"]))
-            gdl_before_summary = compute_gdl_plot_summary(df_gdl1)
-            gdl_after_summary = compute_gdl_plot_summary(df_gdl2)
+            gdl_before_summary = compute_gdl_plot_summary(df_gdl1, thermo_correction)
+            gdl_after_summary = compute_gdl_plot_summary(df_gdl2, thermo_correction)
             gdl_avg = compute_gdl_avg(
                 df_gdl1,
                 df_gdl2,
