@@ -3,8 +3,10 @@ name: Build Windows app
 # Builds the standalone ICR / TPR Analysis app (ICR-TPR-Analysis.exe) on
 # Windows, checks that it starts and serves its files, and uploads it as a zip.
 #   - every push that changes the app: zip under the run's "Artifacts"
-#   - a pushed tag like v1.0.0: additionally a GitHub release with the zip
-#   - "Run workflow" button on the Actions tab: build on demand
+#   - a tag like v1.0.0 (pushed, or created with "Draft a new release" on
+#     GitHub.com): the zip is attached to the GitHub release for that tag
+#   - "Run workflow" button on the Actions tab: build on demand; choosing a
+#     tag there (re)attaches the zip to that tag's release
 
 on:
   push:
@@ -96,9 +98,18 @@ jobs:
 
       - name: Publish release
         if: github.ref_type == 'tag'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "${{ github.ref_name }}" "${{ steps.package.outputs.zip }}"
-          --title "ICR / TPR Analysis ${{ github.ref_name }}"
-          --notes "Windows app: download the zip, unzip it and double-click ICR-TPR-Analysis.exe. See README.txt inside the zip."
+          TAG: ${{ github.ref_name }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          # A release created on GitHub.com for this tag gets the zip attached;
+          # otherwise the release is created here.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" \
+              --title "ICR / TPR Analysis $TAG" \
+              --notes "Windows app: download the zip, unzip it and double-click ICR-TPR-Analysis.exe. See README.txt inside the zip."
+          fi
