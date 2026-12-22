@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 import dash
-from dash import dcc, html, Input, Output, State, ALL, no_update, ctx, callback
+from dash import dcc, html, Input, Output, State, ALL, no_update, ctx, callback, ClientsideFunction, clientside_callback
 import pandas as pd
 import plotly.graph_objs as go
 
@@ -322,6 +322,9 @@ PROJECT_SETTINGS = [
     "icr_thermo_correction",
     "icr_bar_pressure",
     "icr_measurement_area",
+    "icr_area_specific",
+    "icr_bulk_thickness_specific",
+    "icr_bulk_thickness_mm",
     "icr_fixed_tpr_enabled",
     "icr_fixed_tpr",
     # Trace options
@@ -331,9 +334,10 @@ PROJECT_SETTINGS = [
     "icr_legend_x",
     "icr_legend_y",
     "icr_hide_legend",
-    "icr_y_label",
     "icr_y_min",
     "icr_y_max",
+    "icr_x_min",
+    "icr_x_max",
     "icr_line_size_preset",
     "icr_line_width",
     "icr_line_height",
@@ -469,6 +473,9 @@ def compute_measurement_summary(
     gdl_avg: pd.DataFrame,
     use_needle: bool,
     measurement_area: float = DEFAULT_MEASUREMENT_AREA_CM2,
+    area_specific: bool = True,
+    bulk_thickness_specific: bool = False,
+    bulk_thickness_mm: float = None,
     thermo_correction: bool = True,
     selected_cycles=None,
     selected_currents=None,
@@ -507,24 +514,27 @@ def compute_measurement_summary(
         df_data["i_rounded"] = df_data["I_act/ mA"].round()
         df_data = df_data.merge(gdl_avg, on=["p_rounded", "i_rounded"], how="left")
         df_data["Rges"] = (df_data[total_col] / df_data["I_act/ mA"]) - df_data["R_ges_avg"]
-    df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * df_data["measuring area / cm2"] * 1000
+    # Use the Analysis Options area consistently for every calculated
+    # resistance; the area recorded in an individual file is informational.
+    resistance_scale = measurement_area * 1000 if area_specific else 1000
+    bulk_resistance_scale = resistance_scale
+    if bulk_thickness_specific and bulk_thickness_mm and bulk_thickness_mm > 0:
+        bulk_resistance_scale = 1000 / bulk_thickness_mm
+    df_data["R_contact [mOhm*cm2]"] = df_data["Rges"] / 2 * resistance_scale
     if fixed_tpr_enabled and fixed_tpr:
         # Fixed bulk-resistance correction: same effect as the measured needle
         # (R_needle is subtracted from the stack resistance, so ICR drops by R_bulk/2).
         df_data["R_contact [mOhm*cm2]"] = df_data["R_contact [mOhm*cm2]"] - fixed_tpr / 2
-    # Total measured resistance (voltage / current), same specific units as the
-    # ICR and bulk-resistance plots; corrected by the fixed bulk resistance like
-    # the ICR values.
-    df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * measurement_area * 1000
-    if fixed_tpr_enabled and fixed_tpr:
-        df_data["R_total [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - fixed_tpr / 2
+    # Total measured resistance is the directly measured stack resistance.  It
+    # must never be adjusted for fixed or measured bulk resistance.
+    df_data["R_total [mOhm*cm2]"] = df_data[total_col] / df_data["I_act/ mA"] * resistance_scale
     # TPR (through-plane resistance) = Total Resistance - GDL correction, i.e.
     # the GDL average resistance subtracted point by point in the same units.
-    df_data["R_tpr [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - df_data["R_ges_avg"] * measurement_area * 1000
+    df_data["R_tpr [mOhm*cm2]"] = df_data["R_total [mOhm*cm2]"] - df_data["R_ges_avg"] * resistance_scale
     df_data["current_rounded_mA"] = df_data["I_act/ mA"].round(-3)
     if use_needle:
         df_data["R_needle [mOhm*cm2]"] = (
-            df_data[needle_col] / df_data["I_act/ mA"] * measurement_area * 1000
+            df_data[needle_col] / df_data["I_act/ mA"] * bulk_resistance_scale
         )
 
     aggregations = {
@@ -569,16 +579,37 @@ def compute_measurement_summary(
     return df_grouped
 
 
-def compute_gdl_plot_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """Return the measured GDL resistance in mOhm, grouped by pressure."""
+def compute_gdl_plot_summary(
+    df: pd.DataFrame,
+    measurement_area: float,
+    thermo_correction: bool = True,
+    area_specific: bool = True,
+) -> pd.DataFrame:
+    """Return GDL resistance in the selected resistance units, grouped by pressure."""
     df = df.copy()
+    total_col, _ = get_voltage_columns(thermo_correction)
     df["p_rounded"] = df["p_sample_act / bar"].round()
-    df["R_gdl [mOhm]"] = df["U_total raw/ mV"] / df["I_act/ mA"] * 1000
+    resistance_scale = measurement_area * 1000 if area_specific else 1000
+    df["R_gdl [mOhm*cm2]"] = df[total_col] / df["I_act/ mA"] * resistance_scale
     return (
         df.groupby("p_rounded")
-        .agg(mean=("R_gdl [mOhm]", "mean"), std=("R_gdl [mOhm]", "std"))
+        .agg(mean=("R_gdl [mOhm*cm2]", "mean"), std=("R_gdl [mOhm*cm2]", "std"))
         .reset_index()
     )
+
+
+def compute_contact_area(df_data: pd.DataFrame):
+    """Mean contact area derived from the recorded actual-pressure ratio."""
+    required = {"p_act / bar", "p_sample_act / bar"}
+    if not required.issubset(df_data.columns):
+        return None
+    actual_pressure = pd.to_numeric(df_data["p_act / bar"], errors="coerce")
+    sample_pressure = pd.to_numeric(df_data["p_sample_act / bar"], errors="coerce")
+    ratios = actual_pressure / sample_pressure.where(sample_pressure != 0)
+    contact_areas = (4.15 * ratios / 0.2113).replace([float("inf"), float("-inf")], pd.NA).dropna()
+    if contact_areas.empty:
+        return None
+    return round(float(contact_areas.mean()), 3)
 
 
 def normalize_upload_list(contents, filenames) -> List[Tuple[str, str]]:
@@ -738,6 +769,9 @@ def collect_measurements(
     selected: Dict[str, bool],
     use_needle: bool,
     measurement_area: float = DEFAULT_MEASUREMENT_AREA_CM2,
+    area_specific: bool = True,
+    bulk_thickness_specific: bool = False,
+    bulk_thickness_mm: float = None,
     thermo_correction: bool = True,
     series_styles=None,
     fixed_tpr: float = 0.0,
@@ -761,8 +795,12 @@ def collect_measurements(
         try:
             df_gdl1 = read_tabular_bytes(decode_dcc_upload(gdl_before["contents"]))
             df_gdl2 = read_tabular_bytes(decode_dcc_upload(gdl_after["contents"]))
-            gdl_before_summary = compute_gdl_plot_summary(df_gdl1)
-            gdl_after_summary = compute_gdl_plot_summary(df_gdl2)
+            gdl_before_summary = compute_gdl_plot_summary(
+                df_gdl1, measurement_area, thermo_correction, area_specific
+            )
+            gdl_after_summary = compute_gdl_plot_summary(
+                df_gdl2, measurement_area, thermo_correction, area_specific
+            )
             gdl_avg = compute_gdl_avg(
                 df_gdl1,
                 df_gdl2,
@@ -787,11 +825,15 @@ def collect_measurements(
                 continue
             try:
                 df_data = read_tabular_bytes(decode_dcc_upload(meta["contents"]))
+                contact_area = compute_contact_area(df_data)
                 summary = compute_measurement_summary(
                     df_data,
                     gdl_avg,
                     use_needle=use_needle,
                     measurement_area=measurement_area,
+                    area_specific=area_specific,
+                    bulk_thickness_specific=bulk_thickness_specific,
+                    bulk_thickness_mm=bulk_thickness_mm,
                     thermo_correction=thermo_correction,
                     selected_cycles=(series_styles or {}).get(key, {}).get("selected_cycles"),
                     selected_currents=(series_styles or {}).get(key, {}).get("selected_currents"),
@@ -826,7 +868,8 @@ def collect_measurements(
                 series_data[key] = {
                     "group": group,
                     "filename": filename,
-                    "measurement_area_cm2": float(df_data["measuring area / cm2"].mean()),
+                    "measurement_area_cm2": measurement_area,
+                    "contact_area_cm2": contact_area,
                     "available_cycles": summary.attrs["available_cycles"],
                     "available_currents": summary.attrs["available_currents"],
                     "p_rounded": summary["p_rounded"].tolist(),
@@ -878,6 +921,10 @@ def average_measurements(name, members):
             float(pd.Series([m.get("measurement_area_cm2") for m in members], dtype=float).mean())
             if any(m.get("measurement_area_cm2") is not None for m in members) else None
         ),
+        "contact_area_cm2": (
+            round(float(pd.Series([m.get("contact_area_cm2") for m in members], dtype=float).mean()), 3)
+            if any(m.get("contact_area_cm2") is not None for m in members) else None
+        ),
         "available_cycles": sorted({v for d in members for v in d["available_cycles"]}),
         "available_currents": sorted({v for d in members for v in d["available_currents"]}),
         "p_rounded": grouped["pressure"].tolist(), "mean": grouped["icr"].tolist(),
@@ -919,8 +966,57 @@ def average_measurements(name, members):
 GRAPH_CONFIG = {
     "displaylogo": False,
     "editable": True,
+    "displayModeBar": "hover",
     "toImageButtonOptions": {"format": "svg"},
 }
+
+PLOT_DOWNLOAD_FILENAMES = {
+    "icr_plot": "icr_line_plot",
+    "icr_bar_plot": "icr_bar_plot",
+    "icr_total_line_plot": "total_line_plot",
+    "icr_total_bar_plot": "total_bar_plot",
+    "icr_tpr_line_plot": "tpr_line_plot",
+    "icr_tpr_bar_plot": "tpr_bar_plot",
+    "icr_needle_line_plot": "bulk_resistance_line_plot",
+    "icr_needle_bar_plot": "bulk_resistance_bar_plot",
+    "icr_gdl_line_plot": "gdl_line_plot",
+    "icr_gdl_bar_plot": "gdl_bar_plot",
+    "icr_measurement_components_plot": "measurement_components_plot",
+    "icr_measurement_components_bar_plot": "measurement_components_bar_plot",
+    "icr_cycle_icr_plot": "icr_cycle_plot",
+    "icr_current_density_plot": "icr_current_plot",
+    "icr_cycle_tpr_plot": "tpr_cycle_plot",
+    "icr_tpr_current_plot": "tpr_current_plot",
+}
+
+# The six main result charts bundled by the Download all plots action.
+MAIN_PLOT_EXPORTS = [
+    ("icr_plot", "icr_line_plot"),
+    ("icr_bar_plot", "icr_bar_plot"),
+    ("icr_total_line_plot", "total_line_plot"),
+    ("icr_total_bar_plot", "total_bar_plot"),
+    ("icr_tpr_line_plot", "tpr_line_plot"),
+    ("icr_tpr_bar_plot", "tpr_bar_plot"),
+]
+
+PLOT_DATA_EXPORTS = [
+    ("icr_plot", "ICR line plot"),
+    ("icr_bar_plot", "ICR bar plot"),
+    ("icr_total_line_plot", "Total resistance line plot"),
+    ("icr_total_bar_plot", "Total resistance bar plot"),
+    ("icr_tpr_line_plot", "TPR line plot"),
+    ("icr_tpr_bar_plot", "TPR bar plot"),
+    ("icr_needle_line_plot", "Bulk resistance line plot"),
+    ("icr_needle_bar_plot", "Bulk resistance bar plot"),
+    ("icr_gdl_line_plot", "GDL line plot"),
+    ("icr_gdl_bar_plot", "GDL bar plot"),
+    ("icr_measurement_components_plot", "Measurement components plot"),
+    ("icr_measurement_components_bar_plot", "Measurement components bar plot"),
+    ("icr_cycle_icr_plot", "ICR cycle plot"),
+    ("icr_current_density_plot", "ICR current plot"),
+    ("icr_cycle_tpr_plot", "TPR cycle plot"),
+    ("icr_tpr_current_plot", "TPR current plot"),
+]
 
 
 def field(label, *children, grow=False, **kwargs):
@@ -943,11 +1039,16 @@ def option_group(title, *children):
 def plot_card(header, graph_id, header_id=None, controls=None, card_id=None, style=None):
     """A chart on a white card with its title (and optional selectors) above it."""
     header_kwargs = {"id": header_id} if header_id else {}
+    graph_config = dict(GRAPH_CONFIG)
+    graph_config["toImageButtonOptions"] = {
+        **GRAPH_CONFIG["toImageButtonOptions"],
+        "filename": PLOT_DOWNLOAD_FILENAMES.get(graph_id, graph_id),
+    }
     children = []
     if controls:
         children.append(html.Div(controls, className="icr-plot-controls"))
     children.append(html.Div(header, className="icr-plot-header", **header_kwargs))
-    children.append(dcc.Graph(id=graph_id, config=GRAPH_CONFIG))
+    children.append(dcc.Graph(id=graph_id, config=graph_config))
     card_kwargs = {"id": card_id} if card_id else {}
     if style is not None:
         card_kwargs["style"] = style
@@ -1146,7 +1247,14 @@ def layout():
                                         [
                                             field(
                                                 "Folder path",
-                                                dcc.Input(id="icr_folder_path", type="text", placeholder="e.g. D:\\ICR\\2024-05", style={"width": "100%"}),
+                                                dcc.Input(
+                                                    id="icr_folder_path",
+                                                    name="icr_folder_path",
+                                                    type="text",
+                                                    autoComplete="on",
+                                                    placeholder="e.g. D:\\ICR\\2024-05",
+                                                    style={"width": "100%"},
+                                                ),
                                                 grow=True,
                                             ),
                                             html.Button("Scan folder", id="icr_scan_folder", n_clicks=0),
@@ -1308,7 +1416,7 @@ def layout():
                         style={"display": "none", "marginTop": "12px"},
                         children=[
                             html.Div(
-                                "Per-group GDL measurement options: rename a group for the GDL plots, hide it from the plots, or pick the BoT / EoT colors. Click Update Plot to apply changes.",
+                                "Set the BoT / EoT trace names, hide a GDL pair from the plots, or pick its colors. Click Update Plot to apply changes.",
                                 className="icr-hint",
                             ),
                             html.Div(id="icr_gdl_options_controls"),
@@ -1353,16 +1461,19 @@ def layout():
                                 ),
                             ),
                             option_group(
-                                "Y-axis",
-                                field(
-                                    "Label",
-                                    dcc.Input(id="icr_y_label", type="text", value="R_contact [mΩ·cm²]", style={"width": "100%"}),
-                                ),
+                                "Axes",
                                 field(
                                     "Y min / Y max",
                                     inline(
-                                        dcc.Input(id="icr_y_min", type="number", placeholder="auto", style={"width": "100px"}),
+                                        dcc.Input(id="icr_y_min", type="number", value=0, placeholder="auto", style={"width": "100px"}),
                                         dcc.Input(id="icr_y_max", type="number", placeholder="auto", style={"width": "100px"}),
+                                    ),
+                                ),
+                                field(
+                                    "X min / X max",
+                                    inline(
+                                        dcc.Input(id="icr_x_min", type="number", value=0, placeholder="auto", style={"width": "100px"}),
+                                        dcc.Input(id="icr_x_max", type="number", placeholder="auto", style={"width": "100px"}),
                                     ),
                                 ),
                             ),
@@ -1508,7 +1619,35 @@ def layout():
                                 ),
                             ),
                             field(
-                                "Fixed Bulk Resistance [mΩ·cm²]",
+                                "Resistance units",
+                                dcc.Checklist(
+                                    id="icr_area_specific",
+                                    options=[{"label": "Area-specific resistance", "value": "on"}],
+                                    value=["on"],
+                                    inline=True,
+                                ),
+                            ),
+                            field(
+                                "Bulk resistance thickness",
+                                inline(
+                                    dcc.Checklist(
+                                        id="icr_bulk_thickness_specific",
+                                        options=[{"label": "Thickness-specific", "value": "on"}],
+                                        value=[],
+                                    ),
+                                    dcc.Input(
+                                        id="icr_bulk_thickness_mm",
+                                        type="number",
+                                        placeholder="Thickness [mm]",
+                                        min=0.001,
+                                        step=0.001,
+                                        disabled=True,
+                                        style={"width": "145px"},
+                                    ),
+                                ),
+                            ),
+                            field(
+                                "Fixed Bulk Resistance (current units)",
                                 inline(
                                     dcc.Checklist(
                                         id="icr_fixed_tpr_enabled",
@@ -1540,20 +1679,39 @@ def layout():
                         n_clicks=0,
                         className="icr-update-button",
                     ),
+                    html.Button(
+                        "Download all plots (SVG)",
+                        id="icr_download_all_plots",
+                        n_clicks=0,
+                        className="icr-update-button",
+                        title="Download the ICR, total-resistance, and TPR line and bar plots as one ZIP file",
+                    ),
+                    field(
+                        "SVG ZIP name",
+                        dcc.Input(
+                            id="icr_plot_zip_name",
+                            type="text",
+                            placeholder="e.g. experiment_01",
+                            autoComplete="off",
+                            style={"width": "190px"},
+                        ),
+                        title="Optional: this name is used for the ZIP file and as a prefix for every SVG inside it",
+                    ),
+                    html.Button(
+                        "Export plotted data (CSV)",
+                        id="icr_export_plot_data",
+                        n_clicks=0,
+                        className="icr-update-button",
+                        title="Export the data currently shown in all plots",
+                    ),
                     html.Div(id="icr_status_message"),
+                    dcc.Store(id="icr_download_all_plots_trigger", storage_type="memory"),
+                    dcc.Download(id="icr_export_plot_data_download"),
                 ],
                 className="icr-update-bar",
             ),
             # ------------------------------------------------------------ plots
             html.Div("Results", className="icr-section-heading"),
-            # ICR row: line plot left, bar plot right
-            html.Div(
-                [
-                    plot_card("ICR vs. Pressure", "icr_plot", header_id="icr_line_plot_header"),
-                    plot_card("ICR @ 10 bar", "icr_bar_plot", header_id="icr_bar_plot_header"),
-                ],
-                className="icr-plot-row",
-            ),
             # Total resistance row
             html.Div(
                 [
@@ -1567,6 +1725,14 @@ def layout():
                 [
                     plot_card("TPR vs. Pressure", "icr_tpr_line_plot"),
                     plot_card("TPR @ 10 bar", "icr_tpr_bar_plot", header_id="icr_tpr_bar_header"),
+                ],
+                className="icr-plot-row",
+            ),
+            # ICR row: line plot left, bar plot right
+            html.Div(
+                [
+                    plot_card("ICR vs. Pressure", "icr_plot", header_id="icr_line_plot_header"),
+                    plot_card("ICR @ 10 bar", "icr_bar_plot", header_id="icr_bar_plot_header"),
                 ],
                 className="icr-plot-row",
             ),
@@ -1585,6 +1751,35 @@ def layout():
                 [
                     plot_card("GDL Resistance", "icr_gdl_line_plot"),
                     plot_card("GDL Resistance @ 10 bar", "icr_gdl_bar_plot", header_id="icr_gdl_bar_header"),
+                ],
+                className="icr-plot-row",
+            ),
+            html.Div("Measurement comparison", className="icr-section-heading"),
+            html.Div(
+                field(
+                    "Measurement",
+                    dcc.Dropdown(
+                        id="icr_measurement_components_series",
+                        options=[],
+                        value=None,
+                        clearable=False,
+                        placeholder="Select a plotted measurement",
+                        style={"width": "420px"},
+                    ),
+                ),
+                className="icr-plot-controls",
+                style={"maxWidth": "420px", "margin": "0 auto 10px"},
+            ),
+            html.Div(
+                [
+                    plot_card(
+                        "Resistance components vs. Pressure",
+                        "icr_measurement_components_plot",
+                    ),
+                    plot_card(
+                        "Resistance components @ 10 bar",
+                        "icr_measurement_components_bar_plot",
+                    ),
                 ],
                 className="icr-plot-row",
             ),
@@ -1662,6 +1857,98 @@ def set_icr_theme(dark_value, laptop_value):
     if "laptop" in (laptop_value or []):
         classes.append("icr-laptop")
     return " ".join(classes)
+
+
+@callback(
+    Output("icr_measurement_area", "style"),
+    Input("icr_uploads_store", "data"),
+    Input("icr_measurement_area", "value"),
+    Input("icr_area_specific", "value"),
+)
+def highlight_measurement_area_mismatches(uploads_store, analysis_area, area_specific):
+    """Flag files whose recorded area differs from the analysis-wide setting."""
+    base_style = {"width": "140px"}
+    try:
+        analysis_area = float(analysis_area)
+    except (TypeError, ValueError):
+        return base_style
+    if "on" not in (area_specific or []):
+        return base_style
+
+    mismatches = []
+    for group, group_data in (uploads_store or {}).items():
+        for filename, metadata in ((group_data or {}).get("measurements") or {}).items():
+            try:
+                frame = read_tabular_bytes(decode_dcc_upload(metadata["contents"]))
+                if "measuring area / cm2" not in frame:
+                    continue
+                file_areas = pd.to_numeric(
+                    frame["measuring area / cm2"], errors="coerce"
+                ).dropna().unique()
+            except (KeyError, OSError, UnicodeError, ValueError, pd.errors.ParserError):
+                continue
+            for file_area in file_areas:
+                if abs(float(file_area) - analysis_area) > 1e-6:
+                    mismatches.append(f"{group} / {filename}: {float(file_area):g} cm²")
+
+    if not mismatches:
+        return base_style
+    warning_style = {
+        **base_style,
+        "border": "2px solid #d97706",
+        "backgroundColor": "#fff7ed",
+    }
+    return warning_style
+
+
+clientside_callback(
+    ClientsideFunction(namespace="icrDownloads", function_name="downloadAllPlots"),
+    Output("icr_download_all_plots_trigger", "data"),
+    Input("icr_download_all_plots", "n_clicks"),
+    State("icr_plot_zip_name", "value"),
+    prevent_initial_call=True,
+)
+
+
+def plot_data_rows(figures):
+    """Turn the current Plotly traces into portable, long-form CSV rows."""
+    rows = []
+    for (graph_id, plot_name), figure in zip(PLOT_DATA_EXPORTS, figures):
+        for trace_index, trace in enumerate((figure or {}).get("data") or []):
+            if trace.get("visible") in (False, "legendonly"):
+                continue
+            x_values = list(trace.get("x") or [])
+            y_values = list(trace.get("y") or [])
+            error_values = list((trace.get("error_y") or {}).get("array") or [])
+            point_count = max(len(x_values), len(y_values), len(error_values), 0)
+            if not point_count:
+                continue
+            trace_name = trace.get("name") or f"Trace {trace_index + 1}"
+            for point_index in range(point_count):
+                rows.append({
+                    "plot": plot_name,
+                    "plot_id": graph_id,
+                    "trace": trace_name,
+                    "trace_type": trace.get("type", "scatter"),
+                    "point_index": point_index,
+                    "x": x_values[point_index] if point_index < len(x_values) else None,
+                    "y": y_values[point_index] if point_index < len(y_values) else None,
+                    "error_y": error_values[point_index] if point_index < len(error_values) else None,
+                })
+    return rows
+
+
+@callback(
+    Output("icr_export_plot_data_download", "data"),
+    Input("icr_export_plot_data", "n_clicks"),
+    *[State(graph_id, "figure") for graph_id, _ in PLOT_DATA_EXPORTS],
+    prevent_initial_call=True,
+)
+def export_plot_data(_clicks, *figures):
+    frame = pd.DataFrame(plot_data_rows(figures), columns=[
+        "plot", "plot_id", "trace", "trace_type", "point_index", "x", "y", "error_y",
+    ])
+    return dcc.send_data_frame(frame.to_csv, "icr_plot_data.csv", index=False)
 
 
 @callback(
@@ -2004,6 +2291,14 @@ def toggle_fixed_tpr_input(value):
 
 
 @callback(
+    Output("icr_bulk_thickness_mm", "disabled"),
+    Input("icr_bulk_thickness_specific", "value"),
+)
+def toggle_bulk_thickness_input(value):
+    return "on" not in (value or [])
+
+
+@callback(
     Output("icr_gdl_options_controls", "children"),
     Output("icr_gdl_options_summary", "children"),
     Input("icr_groups_store", "data"),
@@ -2016,13 +2311,16 @@ def render_gdl_options(groups, uploads_store, _refresh, options):
     uploads_store = uploads_store or {}
     cards = []
     shown_groups = 0
-    for group in sorted(groups or []):
+    for gdl_index, group in enumerate(sorted(groups or []), start=1):
         group_data = uploads_store.get(group) or {}
         gdl_before = group_data.get("gdl_before") or {}
         gdl_after = group_data.get("gdl_after") or {}
         if not gdl_before or not gdl_after:
             continue
         opts = options.get(group) or {}
+        default_prefix = f"gdl{gdl_index:02d}"
+        bot_name = opts.get("bot_name") or f"{default_prefix}_BoT"
+        eot_name = opts.get("eot_name") or f"{default_prefix}_EoT"
         shown_groups += 1
         cards.append(
             html.Div(
@@ -2036,13 +2334,26 @@ def render_gdl_options(groups, uploads_store, _refresh, options):
                         [
                             html.Div(
                                 [
-                                    html.Label("Name", style={"fontSize": "12px"}),
+                                    html.Label("BoT name", style={"fontSize": "12px"}),
                                     dcc.Input(
-                                        id={"type": "icr_gdl_name", "group": group},
+                                        id={"type": "icr_gdl_bot_name", "group": group},
                                         type="text",
-                                        value=opts.get("name") or group,
+                                        value=bot_name,
                                         debounce=True,
-                                        style={"width": "220px"},
+                                        style={"width": "170px"},
+                                    ),
+                                ],
+                                style={"display": "flex", "flexDirection": "column"},
+                            ),
+                            html.Div(
+                                [
+                                    html.Label("EoT name", style={"fontSize": "12px"}),
+                                    dcc.Input(
+                                        id={"type": "icr_gdl_eot_name", "group": group},
+                                        type="text",
+                                        value=eot_name,
+                                        debounce=True,
+                                        style={"width": "170px"},
                                     ),
                                 ],
                                 style={"display": "flex", "flexDirection": "column"},
@@ -2098,24 +2409,30 @@ def render_gdl_options(groups, uploads_store, _refresh, options):
 
 @callback(
     Output("icr_gdl_options_store", "data"),
-    Input({"type": "icr_gdl_name", "group": ALL}, "value"),
+    Input({"type": "icr_gdl_bot_name", "group": ALL}, "value"),
+    Input({"type": "icr_gdl_eot_name", "group": ALL}, "value"),
     Input({"type": "icr_gdl_visible", "group": ALL}, "value"),
     Input({"type": "icr_gdl_bot_color", "group": ALL}, "value"),
     Input({"type": "icr_gdl_eot_color", "group": ALL}, "value"),
-    State({"type": "icr_gdl_name", "group": ALL}, "id"),
+    State({"type": "icr_gdl_bot_name", "group": ALL}, "id"),
+    State({"type": "icr_gdl_eot_name", "group": ALL}, "id"),
     State({"type": "icr_gdl_visible", "group": ALL}, "id"),
     State({"type": "icr_gdl_bot_color", "group": ALL}, "id"),
     State({"type": "icr_gdl_eot_color", "group": ALL}, "id"),
     State("icr_gdl_options_store", "data"),
     prevent_initial_call=True,
 )
-def update_gdl_options(name_values, visible_values, bot_values, eot_values, name_ids, vis_ids, bot_ids, eot_ids, options):
+def update_gdl_options(bot_name_values, eot_name_values, visible_values, bot_values, eot_values,
+                       bot_name_ids, eot_name_ids, vis_ids, bot_ids, eot_ids, options):
     if not ctx.triggered_id:
         return no_update
     options = dict(options or {})
-    for value, comp_id in zip(name_values, name_ids):
+    for value, comp_id in zip(bot_name_values, bot_name_ids):
         if isinstance(comp_id, dict) and comp_id.get("group") and value:
-            options.setdefault(comp_id["group"], {})["name"] = str(value).strip()
+            options.setdefault(comp_id["group"], {})["bot_name"] = str(value).strip()
+    for value, comp_id in zip(eot_name_values, eot_name_ids):
+        if isinstance(comp_id, dict) and comp_id.get("group") and value:
+            options.setdefault(comp_id["group"], {})["eot_name"] = str(value).strip()
     for value, comp_id in zip(visible_values, vis_ids):
         if isinstance(comp_id, dict) and comp_id.get("group"):
             options.setdefault(comp_id["group"], {})["visible"] = bool(value)
@@ -2409,6 +2726,10 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     Output("icr_gdl_bar_plot", "figure"),
     Output("icr_total_line_plot", "figure"),
     Output("icr_total_bar_plot", "figure"),
+    Output("icr_measurement_components_series", "options"),
+    Output("icr_measurement_components_series", "value"),
+    Output("icr_measurement_components_plot", "figure"),
+    Output("icr_measurement_components_bar_plot", "figure"),
     Output("icr_cycle_measurement", "options"),
     Output("icr_cycle_measurement", "value"),
     Output("icr_cycle_icr_plot", "figure"),
@@ -2434,6 +2755,7 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     Input("icr_order_refresh_store", "data"),
     Input("icr_bar_pressure", "value"),
     Input("icr_color_scheme", "value"),
+    Input("icr_measurement_components_series", "value"),
     Input("icr_cycle_measurement", "value"),
     Input("icr_current_cycle", "value"),
     Input("icr_average_groups", "data"),
@@ -2453,7 +2775,12 @@ def add_separator(n_clicks, order_store, refresh_counter, separator_counter):
     State("icr_hide_line_grid", "value"),
     State("icr_y_min", "value"),
     State("icr_y_max", "value"),
+    State("icr_x_min", "value"),
+    State("icr_x_max", "value"),
     State("icr_measurement_area", "value"),
+    State("icr_area_specific", "value"),
+    State("icr_bulk_thickness_specific", "value"),
+    State("icr_bulk_thickness_mm", "value"),
     State("icr_fixed_tpr", "value"),
     State("icr_fixed_tpr_enabled", "value"),
     State("icr_line_width", "value"),
@@ -2470,6 +2797,7 @@ def update_plot(
     _order_refresh,
     bar_pressure,
     color_scheme,
+    component_measurement,
     cycle_measurement,
     current_cycle,
     average_groups,
@@ -2489,7 +2817,12 @@ def update_plot(
     hide_line_grid,
     y_min,
     y_max,
+    x_min,
+    x_max,
     measurement_area,
+    area_specific,
+    bulk_thickness_specific,
+    bulk_thickness_mm,
     fixed_tpr,
     fixed_tpr_enabled,
     line_width,
@@ -2508,6 +2841,8 @@ def update_plot(
     gdl_bar_fig = go.Figure()
     total_line_fig = go.Figure()
     total_bar_fig = go.Figure()
+    measurement_components_fig = go.Figure()
+    measurement_components_bar_fig = go.Figure()
     tpr_line_fig = go.Figure()  # TPR = Total Resistance - GDL correction
     tpr_bar_fig = go.Figure()
     cycle_icr_fig = go.Figure()
@@ -2529,9 +2864,38 @@ def update_plot(
     )
     if measurement_area <= 0:
         measurement_area = DEFAULT_MEASUREMENT_AREA_CM2
+    area_specific = "on" in (area_specific or [])
+    bulk_thickness_specific = "on" in (bulk_thickness_specific or [])
+    try:
+        bulk_thickness_mm = float(bulk_thickness_mm)
+    except (TypeError, ValueError):
+        bulk_thickness_mm = None
+    bulk_thickness_specific = bool(bulk_thickness_specific and bulk_thickness_mm and bulk_thickness_mm > 0)
+    resistance_unit = "mOhm*cm²" if area_specific else "mOhm"
+    bulk_resistance_unit = "mOhm/mm" if bulk_thickness_specific else resistance_unit
     fixed_tpr = 0.0 if fixed_tpr is None else float(fixed_tpr)
     fixed_tpr_enabled = bool(fixed_tpr_enabled)
+    fixed_bulk_plot_value = fixed_tpr
+    if bulk_thickness_specific:
+        fixed_bulk_plot_value = fixed_tpr / (measurement_area if area_specific else 1) / bulk_thickness_mm
     total_name = "Total Resistance"
+
+    def apply_resistance_axis_titles():
+        for chart in (fig, bar_fig, cycle_icr_fig, current_density_fig):
+            chart.update_yaxes(title_text=f"ICR [{resistance_unit}]")
+        for chart in (total_line_fig, total_bar_fig):
+            chart.update_yaxes(title_text=f"Total R [{resistance_unit}]")
+        for chart in (tpr_line_fig, tpr_bar_fig):
+            chart.update_yaxes(title_text=f"TPR [{resistance_unit}]")
+        for chart in (needle_line_fig, needle_bar_fig, cycle_tpr_fig, tpr_current_fig):
+            chart.update_yaxes(title_text=f"Bulk R [{bulk_resistance_unit}]")
+        for chart in (gdl_line_fig, gdl_bar_fig):
+            chart.update_yaxes(title_text=f"GDL [{resistance_unit}]")
+        measurement_components_fig.update_layout(yaxis_title=f"Resistance [{resistance_unit}]")
+        measurement_components_bar_fig.update_layout(yaxis_title=f"Resistance [{resistance_unit}]")
+        if bulk_thickness_specific and component_has_bulk:
+            measurement_components_fig.update_layout(yaxis2_title=f"Bulk R [{bulk_resistance_unit}]")
+            measurement_components_bar_fig.update_layout(yaxis2_title=f"Bulk R [{bulk_resistance_unit}]")
     # A bulk-resistance correction is applied to the ICR values when the measured
     # needle is used or a non-zero fixed bulk resistance is active.
     fixed_tpr_applied = fixed_tpr_enabled and fixed_tpr != 0
@@ -2542,6 +2906,9 @@ def update_plot(
         selected,
         use_needle=use_needle,
         measurement_area=measurement_area,
+        area_specific=area_specific,
+        bulk_thickness_specific=bulk_thickness_specific,
+        bulk_thickness_mm=bulk_thickness_mm,
         thermo_correction=thermo_correction,
         series_styles=style_store,
         fixed_tpr=fixed_tpr,
@@ -2552,7 +2919,9 @@ def update_plot(
         average_styles = {member: (style_store or {}).get(average_key, {}) for member in members}
         member_data, _, member_errors = collect_measurements(
             uploads_store or {}, {member: True for member in members}, use_needle=use_needle,
-            measurement_area=measurement_area, thermo_correction=thermo_correction,
+            measurement_area=measurement_area, area_specific=area_specific,
+            bulk_thickness_specific=bulk_thickness_specific, bulk_thickness_mm=bulk_thickness_mm,
+            thermo_correction=thermo_correction,
             series_styles=average_styles, fixed_tpr=fixed_tpr,
             fixed_tpr_enabled=fixed_tpr_enabled,
         )
@@ -2582,6 +2951,7 @@ def update_plot(
     show_line_grid = "on" not in (hide_line_grid or [])
     bar_gap = 0 if bar_no_gap else 0.2
     y_range = [float(y_min) if y_min is not None else None, float(y_max) if y_max is not None else None]
+    x_range = [float(x_min) if x_min is not None else None, float(x_max) if x_max is not None else None]
     show_bar_labels = "on" in (show_bar_labels or [])
     show_average_points = "on" in (show_average_points or [])
 
@@ -2775,6 +3145,7 @@ def update_plot(
             ) if name
         ) or "n/a"
         area = data.get("measurement_area_cm2")
+        contact_area = data.get("contact_area_cm2")
 
         controls.append(
             html.Div(
@@ -2788,9 +3159,15 @@ def update_plot(
                                 style={"fontWeight": "normal", "fontSize": "12px"},
                             ),
                             html.Span(
-                                f" [measurement area: {area:.2f} cm²]"
+                                f" [analysis area: {area:.2f} cm²]"
                                 if area is not None
-                                else " [measurement area: n/a]",
+                                else " [analysis area: n/a]",
+                                style={"fontWeight": "normal", "fontSize": "12px"},
+                            ),
+                            html.Span(
+                                f" [contact area: {contact_area:.3f} cm²]"
+                                if contact_area is not None
+                                else " [contact area: n/a]",
                                 style={"fontWeight": "normal", "fontSize": "12px"},
                             ),
                         ],
@@ -3118,7 +3495,7 @@ def update_plot(
                         text=[point[0] for point in points],
                         mode="markers", showlegend=False,
                         marker=dict(size=10, color="#263746", line=dict(color="white", width=1.5)),
-                        hovertemplate="%{text}<br>%{y:.3g}<extra></extra>",
+                        hovertemplate="%{text}<br>%{y:.2f}<extra></extra>",
                     ))
 
     if show_average_points and bar_tickvals:
@@ -3130,10 +3507,14 @@ def update_plot(
     gdl_bar_ticktext = []
     gdl_options = gdl_options_store or {}
     gdl_shown = 0
-    for group, data in gdl_data.items():
+    for gdl_index, group in enumerate(sorted(gdl_data), start=1):
+        data = gdl_data[group]
         opts = gdl_options.get(group) or {}
         if not opts.get("visible", True):
             continue
+        default_prefix = f"gdl{gdl_index:02d}"
+        bot_name = opts.get("bot_name") or f"{default_prefix}_BoT"
+        eot_name = opts.get("eot_name") or f"{default_prefix}_EoT"
         bot_color = opts.get("bot_color") or "black"
         eot_color = opts.get("eot_color") or "black"
         gdl_line_fig.add_trace(
@@ -3141,9 +3522,9 @@ def update_plot(
                 x=data["before_pressure"],
                 y=data["before_mean"],
                 mode="lines+markers",
-                name="BoT",
-                legendgroup="BoT",
-                showlegend=gdl_shown == 0,
+                name=bot_name,
+                legendgroup=bot_name,
+                showlegend=True,
                 line=dict(color=bot_color, dash="solid"),
                 opacity=1.0,
                 error_y=dict(type="data", array=data["before_std"], visible=True),
@@ -3154,25 +3535,25 @@ def update_plot(
                 x=data["after_pressure"],
                 y=data["after_mean"],
                 mode="lines+markers",
-                name="EoT",
-                legendgroup="EoT",
-                showlegend=gdl_shown == 0,
+                name=eot_name,
+                legendgroup=eot_name,
+                showlegend=True,
                 line=dict(color=eot_color, dash="dash"),
                 opacity=0.5,
                 error_y=dict(type="data", array=data["after_std"], visible=True),
             )
         )
         gdl_bar_tickvals.append(group)
-        gdl_bar_ticktext.append((opts.get("name") or "").strip() or group)
+        gdl_bar_ticktext.append(default_prefix)
         if bar_pressure in data["before_pressure"]:
             idx_before = data["before_pressure"].index(bar_pressure)
             gdl_bar_fig.add_trace(
                 go.Bar(
                     x=[group],
                     y=[data["before_mean"][idx_before]],
-                    name="BoT",
-                    legendgroup="BoT",
-                    showlegend=gdl_shown == 0,
+                    name=bot_name,
+                    legendgroup=bot_name,
+                    showlegend=True,
                     marker=dict(color=bot_color),
                     opacity=1.0,
                     error_y=dict(type="data", array=[data["before_std"][idx_before]], visible=True),
@@ -3184,9 +3565,9 @@ def update_plot(
                 go.Bar(
                     x=[group],
                     y=[data["after_mean"][idx_after]],
-                    name="EoT",
-                    legendgroup="EoT",
-                    showlegend=gdl_shown == 0,
+                    name=eot_name,
+                    legendgroup=eot_name,
+                    showlegend=True,
                     marker=dict(color=eot_color, pattern=dict(shape="/")),
                     opacity=0.5,
                     error_y=dict(type="data", array=[data["after_std"][idx_after]], visible=True),
@@ -3194,7 +3575,116 @@ def update_plot(
             )
         gdl_shown += 1
 
-    bar_charts = (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig)
+    component_options = [
+        {
+            "label": f"{data['group']} / {data['filename']}",
+            "value": key,
+        }
+        for key in ordered_keys
+        if key in series_data and not str(key).startswith("__averages__")
+        for data in [series_data[key]]
+    ]
+    component_keys = {option["value"] for option in component_options}
+    selected_component_key = (
+        component_measurement
+        if component_measurement in component_keys
+        else (component_options[0]["value"] if component_options else None)
+    )
+    component_data = series_data.get(selected_component_key) or {}
+    component_has_bulk = False
+    if component_data:
+        component_traces = [
+            ("Total", "total_mean", "total_std", "#1f77b4"),
+            ("TPR", "tp_mean", "tp_std", "#ff7f0e"),
+        ]
+        if fixed_tpr_enabled and fixed_tpr:
+            component_traces.append(("Bulk R (fixed)", None, None, "#d62728"))
+        if component_data.get("needle_mean"):
+            component_traces.append(("Bulk R (measured)", "needle_mean", "needle_std", "#d62728"))
+        component_traces.append(("ICR", "mean", "std", "#2ca02c"))
+        for label, value_key, error_key, color in component_traces:
+            is_bulk_trace = label.startswith("Bulk R")
+            component_has_bulk = component_has_bulk or is_bulk_trace
+            values = (
+                [fixed_bulk_plot_value] * len(component_data["p_rounded"])
+                if value_key is None
+                else component_data.get(value_key) or []
+            )
+            if not values:
+                continue
+            error_values = component_data.get(error_key) or [] if error_key else []
+            measurement_components_fig.add_trace(
+                go.Scatter(
+                    x=component_data["p_rounded"],
+                    y=values,
+                    mode="lines+markers",
+                    name=label,
+                    line=dict(color=color, width=2),
+                    marker=dict(color=color),
+                    error_y=dict(type="data", array=error_values, visible=bool(error_values)) if error_values else None,
+                    yaxis="y2" if is_bulk_trace and bulk_thickness_specific else "y",
+                )
+            )
+            if 10 in component_data["p_rounded"]:
+                pressure_index = component_data["p_rounded"].index(10)
+                if pressure_index < len(values):
+                    measurement_components_bar_fig.add_trace(
+                        go.Bar(
+                            x=[label],
+                            y=[values[pressure_index]],
+                            name=label,
+                            marker=dict(color=color),
+                            error_y=(
+                                dict(type="data", array=[error_values[pressure_index]], visible=True)
+                                if pressure_index < len(error_values) else None
+                            ),
+                            yaxis="y2" if is_bulk_trace and bulk_thickness_specific else "y",
+                        )
+                    )
+    measurement_components_fig.update_layout(
+        title=dict(text="Resistance components", x=0.5),
+        xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
+        yaxis=dict(title="Resistance [mOhm*cm²]", linecolor="black", mirror=True),
+        legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
+        showlegend=True,
+        plot_bgcolor="white",
+        width=line_width,
+        height=line_height,
+    )
+    measurement_components_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
+    measurement_components_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+    measurement_components_bar_fig.update_layout(
+        title=dict(text="Resistance components @ 10 bar", x=0.5),
+        xaxis=dict(title="resistance component", linecolor="black", mirror=True),
+        yaxis=dict(title="Resistance [mOhm*cm²]", linecolor="black", mirror=True),
+        showlegend=False,
+        plot_bgcolor="white",
+        barmode="group",
+        bargap=0.2,
+        width=bar_width,
+        height=bar_height,
+    )
+    measurement_components_bar_fig.update_xaxes(showgrid=False)
+    measurement_components_bar_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
+    if bulk_thickness_specific and component_has_bulk:
+        measurement_components_fig.update_layout(
+            yaxis2=dict(
+                title=f"Bulk R [{bulk_resistance_unit}]",
+                overlaying="y",
+                side="right",
+                showgrid=False,
+            )
+        )
+        measurement_components_bar_fig.update_layout(
+            yaxis2=dict(
+                title=f"Bulk R [{bulk_resistance_unit}]",
+                overlaying="y",
+                side="right",
+                showgrid=False,
+            )
+        )
+
+    bar_charts = (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig, measurement_components_bar_fig)
     if show_bar_labels:
         for chart in bar_charts:
             for trace in chart.data:
@@ -3205,8 +3695,8 @@ def update_plot(
                 error = None
                 if trace.error_y and trace.error_y.array:
                     error = trace.error_y.array[0]
-                error_text = f"±{float(error):.3g}" if error is not None and pd.notna(error) else "±n/a"
-                trace.text = [f"{value:.3g}<br>({error_text})"]
+                error_text = f"±{float(error):.2f}" if error is not None and pd.notna(error) else "±n/a"
+                trace.text = [f"{value:.2f}<br>({error_text})"]
                 trace.textposition = "inside"
                 trace.insidetextanchor = "middle"
                 trace.textfont = dict(color=bar_label_color(color), size=16)
@@ -3214,7 +3704,7 @@ def update_plot(
                     chart.add_annotation(
                         x=trace.x[0],
                         y=value + abs(float(error)),
-                        text=f"±{float(error):.3g}",
+                        text=f"±{float(error):.2f}",
                         showarrow=False,
                         font=dict(color="black", size=10),
                     )
@@ -3222,7 +3712,7 @@ def update_plot(
     gdl_line_fig.update_layout(
         title=dict(text="GDL Resistance", x=0.5),
         xaxis=dict(title="pressure [bar]", linecolor="black", mirror=True),
-        yaxis=dict(title="GDL [mOhm]", linecolor="black", mirror=True),
+        yaxis=dict(title="GDL [mOhm*cm²]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="v", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
         showlegend=True,
         plot_bgcolor="white",
@@ -3234,7 +3724,7 @@ def update_plot(
     gdl_bar_fig.update_layout(
         title=dict(text=f"GDL Resistance @ {bar_pressure:g} bar", x=0.5),
         xaxis=dict(title="measurement", linecolor="black", mirror=True),
-        yaxis=dict(title="GDL [mOhm]", linecolor="black", mirror=True),
+        yaxis=dict(title="GDL [mOhm*cm²]", linecolor="black", mirror=True),
         legend=dict(bordercolor="black", borderwidth=1, orientation="h", yanchor="top", y=legend_y, xanchor=legend_xanchor, x=legend_x),
         showlegend=True,
         plot_bgcolor="white",
@@ -3362,7 +3852,7 @@ def update_plot(
         chart.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
         chart.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
-    all_charts = (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig)
+    all_charts = (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig)
     for chart in all_charts:
         chart.update_xaxes(
             showline=True,
@@ -3458,22 +3948,27 @@ def update_plot(
             width=bar_width,
             height=bar_height,
         )
-        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
             chart.update_layout(title_font=dict(size=16, color="black"))
             chart.update_xaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
             chart.update_yaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
         for chart in (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig):
             chart.update_xaxes(ticks="", mirror=True)
         if not show_titles:
-            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
                 chart.update_layout(title=None, margin=dict(t=20))
         if y_min is not None or y_max is not None:
-            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+            for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
                 chart.update_yaxes(range=y_range)
+        if x_min is not None or x_max is not None:
+            for chart in (fig, total_line_fig, tpr_line_fig, needle_line_fig, gdl_line_fig, measurement_components_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+                chart.update_xaxes(range=x_range)
+        apply_resistance_axis_titles()
         return (
             controls, style_store, series_order_store, fig, bar_fig, pressure_options,
             needle_bar_fig, needle_line_fig, {"display": "flex" if use_needle else "none"},
             gdl_line_fig, gdl_bar_fig, total_line_fig, total_bar_fig,
+            component_options, selected_component_key, measurement_components_fig, measurement_components_bar_fig,
             cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
             {"display": "flex" if use_needle else "none"}, message,
             f"{icr_name} @ {bar_pressure:g} bar",
@@ -3567,24 +4062,29 @@ def update_plot(
     needle_line_fig.update_xaxes(showgrid=show_line_grid, gridcolor="#eee")
     needle_line_fig.update_yaxes(showgrid=show_line_grid, gridcolor="#eee")
 
-    for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+    for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
         chart.update_layout(title_font=dict(size=16, color="black"))
         chart.update_xaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
         chart.update_yaxes(mirror="allticks", ticks="inside", ticklen=6, tickwidth=2, title_font=dict(size=16))
     for chart in (bar_fig, total_bar_fig, tpr_bar_fig, needle_bar_fig, gdl_bar_fig):
         chart.update_xaxes(ticks="", mirror=True)
     if not show_titles:
-        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
             chart.update_layout(title=None, margin=dict(t=20))
     if y_min is not None or y_max is not None:
-        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+        for chart in (fig, bar_fig, total_line_fig, total_bar_fig, tpr_line_fig, tpr_bar_fig, needle_line_fig, needle_bar_fig, gdl_line_fig, gdl_bar_fig, measurement_components_fig, measurement_components_bar_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
             chart.update_yaxes(range=y_range)
+    if x_min is not None or x_max is not None:
+        for chart in (fig, total_line_fig, tpr_line_fig, needle_line_fig, gdl_line_fig, measurement_components_fig, cycle_icr_fig, current_density_fig, tpr_current_fig, cycle_tpr_fig):
+            chart.update_xaxes(range=x_range)
 
+    apply_resistance_axis_titles()
     message = " | ".join(errors) if errors else ""
     return (
         controls, style_store, series_order_store, fig, bar_fig, pressure_options,
         needle_bar_fig, needle_line_fig, {"display": "flex" if use_needle else "none"},
         gdl_line_fig, gdl_bar_fig, total_line_fig, total_bar_fig,
+        component_options, selected_component_key, measurement_components_fig, measurement_components_bar_fig,
         cycle_options, selected_cycle_key, cycle_icr_fig, current_cycle_options, selected_current_cycle, current_density_fig, cycle_tpr_fig,
         {"display": "flex" if use_needle else "none"}, message,
         f"{icr_name} @ {bar_pressure:g} bar",

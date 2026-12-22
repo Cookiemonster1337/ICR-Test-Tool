@@ -108,7 +108,7 @@ Create an averaged series from several existing measurements: enter a name, pick
 
 ### Plot Options
 - **Color scheme** and **Legend position**
-- **Y-axis** range (auto / manual Y min / Y max)
+- **Axes** ranges (manual X min / X max and Y min / Y max; both minima default to 0)
 - Line-plot preset (*Standard*: 800 × 600, or 580 × 435 in Laptop mode; *Large*: 1400 × 800) and **Line plot (W × H)** size
 - Bar-plot preset, **bar spacing**, bar values/error display, and **Bar plot (W × H)** size
 - **Hide graph titles** (titles are shown as headers above the plots by default)

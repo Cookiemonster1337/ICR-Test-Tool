@@ -704,6 +704,45 @@ body {
 
 /* Plotly's "Click to enter … title" placeholders: hidden until hovered, so the
    charts read cleanly but stay editable. */
+/* Make Plotly's hover toolbar easy to find and use.  The native toolbar is
+   normally almost transparent and sits tight against the chart edge. */
+.icr-page .js-plotly-plot .modebar {
+    top: 10px !important;
+    right: 10px !important;
+    display: flex !important;
+    gap: 2px;
+    padding: 4px !important;
+    border: 1px solid rgba(38, 55, 70, .20);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, .96) !important;
+    box-shadow: 0 3px 12px rgba(30, 48, 63, .18);
+    opacity: 0 !important;
+    transition: opacity .16s ease, transform .16s ease;
+    transform: translateY(-3px);
+}
+
+.icr-page .js-plotly-plot:hover .modebar,
+.icr-page .js-plotly-plot:focus-within .modebar {
+    opacity: 1 !important;
+    transform: translateY(0);
+}
+
+.icr-page .js-plotly-plot .modebar-btn {
+    display: grid !important;
+    width: 29px !important;
+    height: 28px !important;
+    place-items: center;
+    border-radius: 5px;
+}
+
+.icr-page .js-plotly-plot .modebar-btn path {
+    fill: var(--icr-ink) !important;
+}
+
+.icr-page .js-plotly-plot .modebar-btn:hover {
+    background: #e6f0f7 !important;
+}
+
 .icr-page .js-plotly-plot .js-placeholder { opacity: 0 !important; transition: opacity .15s ease; }
 .icr-page .js-plotly-plot:hover .js-placeholder { opacity: .35 !important; }
 
